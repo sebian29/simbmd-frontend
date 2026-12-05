@@ -1,0 +1,12 @@
+# Semua berkas teks memakai LF, di repositori maupun di working copy Windows.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.pdf binary
+*.woff binary
+*.woff2 binary
