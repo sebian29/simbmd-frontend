@@ -135,8 +135,8 @@ export const api = {
     create: (body: Partial<Asset>) => http.post<Asset>('/assets', body),
     createBatch: (aset: Partial<Asset>, jumlah: number) =>
       http.post<{ jumlah: number; items: Asset[] }>('/assets/batch', { jumlah, aset }),
-    impor: (baris: BarisImpor[]) =>
-      http.post<{ ditambahkan: number; galat: { indeks: number; pesan: string }[] }>('/assets/import', { baris }),
+    impor: (body: { baris: BarisImpor[]; imporId: string; awal: number; izinkanKembar: boolean }) =>
+      http.post<{ ditambahkan: number; galat: { indeks: number; pesan: string }[] }>('/assets/import', body),
     update: (id: string, body: Partial<Asset>) => http.put<Asset>(`/assets/${id}`, body),
     remove: (id: string) => http.delete<void>(`/assets/${id}`),
     mutations: (id: string) => http.get<AssetMutation[]>(`/assets/${id}/mutations`),

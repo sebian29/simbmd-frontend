@@ -1,9 +1,18 @@
 /** Isi menu Bantuan. Perbarui VERSI dan CATATAN_RILIS setiap kali ada rilis. */
 import type { UserRole } from './types'
 
-export const VERSI = '1.3.0'
+export const VERSI = '1.3.1'
 
 export const CATATAN_RILIS: { versi: string; tanggal: string; butir: string[] }[] = [
+  {
+    versi: '1.3.1',
+    tanggal: '2026-12-15',
+    butir: [
+      'Impor aset menolak baris duplikat dan menyebutkan alasannya pada daftar baris ditolak.',
+      'Aset hasil impor tampil di baris teratas Data Aset.',
+      'Data contoh mendapat RKBMD pengadaan Dinas Pendidikan yang sudah disetujui.',
+    ],
+  },
   {
     versi: '1.3.0',
     tanggal: '2026-12-15',
@@ -43,7 +52,7 @@ export const CATATAN_RILIS: { versi: string; tanggal: string; butir: string[] }[
 export const TANYA_JAWAB: { tanya: string; jawab: string }[] = [
   {
     tanya: 'Bagaimana mengimpor banyak aset sekaligus?',
-    jawab: 'Buka Data Aset, pilih Impor, lalu unduh templat Excel atau CSV. Impor berjalan di latar, jadi Anda boleh membuka menu lain selama tab tidak ditutup atau dimuat ulang. Baris yang ditolak dapat diunduh beserta alasannya.',
+    jawab: 'Buka Data Aset, pilih Impor, lalu unduh templat Excel atau CSV. Impor berjalan di latar, jadi Anda boleh membuka menu lain selama tab tidak ditutup atau dimuat ulang. Baris yang ditolak, termasuk duplikat, dapat diunduh beserta alasannya.',
   },
   {
     tanya: 'Apa fungsi kode label?',

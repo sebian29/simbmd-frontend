@@ -167,6 +167,9 @@ export interface AssetDocument {
 }
 
 export interface Asset {
+  /** Diisi bila aset masuk lewat impor: penanda pekerjaan impor dan nomor baris di berkas. */
+  imporId?: string
+  imporBaris?: number
   id: string
   kodeRegister: string
   nibar?: string

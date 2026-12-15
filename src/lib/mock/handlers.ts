@@ -822,7 +822,7 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
   if (path === '/assets/import' && method === 'POST') {
     const user = toAuthUser(usernameFromToken(token))
     let urutan = 0
-    return mockImporAset(payload, user, (data) => {
+    return mockImporAset(payload, user, assets, (data) => {
       const item = buatAset(data)
       item.id = `${item.id}-i${++urutan}`
       item.kodeRegister = buatRegister(item)
@@ -830,6 +830,7 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
       item.kodeLabel = labelBaru(item.kib, item.createdAt)
       item.createdBy = user.nama
       assets.unshift(item)
+      return item
     }) as T
   }
 

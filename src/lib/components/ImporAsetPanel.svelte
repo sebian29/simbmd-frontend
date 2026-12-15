@@ -14,6 +14,8 @@
       : 'Impor gagal',
   )
 
+  const duplikat = $derived(imporAset.ditolak.filter((d) => d.pesan.startsWith('Duplikat')).length)
+
   const unduhDitolak = () => {
     const kolom = Object.keys(imporAset.ditolak[0]?.data ?? {}).filter((k) => k !== 'galat')
     downloadCsv(
@@ -44,7 +46,7 @@
     {#if !ciut}
       <div class="rincian">
         <p>{formatNumber(imporAset.diproses)} dari {formatNumber(imporAset.total)} baris diproses</p>
-        <p><strong>{formatNumber(imporAset.ditambahkan)}</strong> ditambahkan, <strong class:merah={imporAset.ditolak.length}>{formatNumber(imporAset.ditolak.length)}</strong> ditolak</p>
+        <p><strong>{formatNumber(imporAset.ditambahkan)}</strong> ditambahkan, <strong class:merah={imporAset.ditolak.length}>{formatNumber(imporAset.ditolak.length)}</strong> ditolak{duplikat ? ` (${formatNumber(duplikat)} duplikat)` : ''}</p>
         {#if imporAset.berjalan}
           <p class="redup">{imporAset.sisa === null ? 'Menghitung sisa waktu…' : `Selesai ${teksSisa(imporAset.sisa)}.`} Anda boleh membuka menu lain, tetapi jangan tutup atau muat ulang tab.</p>
           <button type="button" class="btn btn--sm" onclick={() => imporAset.hentikan()}>Hentikan</button>
@@ -54,15 +56,19 @@
             <p class="redup">Mulai baris {formatNumber(imporAset.diproses + 2)} belum diimpor.</p>
           {/if}
           {#if imporAset.ditolak.length}
-            <ul>
-              {#each imporAset.ditolak.slice(0, 3) as d (d.nomor)}<li>Baris {d.nomor}: {d.pesan}</li>{/each}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+            <ul tabindex="0" aria-label="Baris ditolak">
+              {#each imporAset.ditolak.slice(0, 100) as d (d.nomor)}<li>Baris {d.nomor}: {d.pesan}</li>{/each}
             </ul>
+            {#if imporAset.ditolak.length > 100}
+              <p class="redup">{formatNumber(imporAset.ditolak.length - 100)} baris lain ada di berkas unduhan.</p>
+            {/if}
           {/if}
           <div class="row row--wrap gap-8">
             {#if imporAset.ditolak.length}
               <button type="button" class="btn btn--sm" onclick={unduhDitolak}><Icon name="download" size={14} /> Unduh baris ditolak</button>
             {/if}
-            {#if imporAset.ditambahkan}<a class="btn btn--sm btn--primary" href="#/aset">Lihat data aset</a>{/if}
+            {#if imporAset.ditambahkan}<a class="btn btn--sm btn--primary" href="#/aset" onclick={() => imporAset.lihat++}>Lihat data aset</a>{/if}
           </div>
         {/if}
       </div>
@@ -77,7 +83,7 @@
     border-radius: var(--radius); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22); overflow: hidden;
   }
   /* Notifikasi naik ke atas panel agar tidak saling menutupi. */
-  :global(body:has(.impor-panel) .toast-stack) { bottom: 270px; }
+  :global(body:has(.impor-panel) .toast-stack) { bottom: 320px; }
   header { display: flex; align-items: center; gap: 4px; padding: 10px 8px 8px 14px; font-size: 13px; }
   .grow { flex: 1; min-width: 0; }
   .nama { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -88,7 +94,7 @@
   .bilah span.gagal { background: var(--danger); }
   .rincian { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px 14px; font-size: 12.5px; align-items: flex-start; }
   .rincian p, .rincian ul { margin: 0; }
-  .rincian ul { padding-left: 18px; color: var(--muted); max-height: 90px; overflow: auto; }
+  .rincian ul { padding-left: 18px; color: var(--muted); max-height: min(140px, 22vh); overflow: auto; overflow-wrap: anywhere; }
   .redup { color: var(--muted); }
   .merah { color: var(--danger); }
   @media print { .impor-panel { display: none; } }

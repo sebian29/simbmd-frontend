@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { angkaNominal, barisKeAset, siapkanRujukan, tanggalBaris } from '../src/lib/impor-aset.ts'
+import { angkaNominal, barisKeAset, kunciAset, siapkanRujukan, tanggalBaris } from '../src/lib/impor-aset.ts'
 
 const rujukan = (lebih = {}) =>
   siapkanRujukan({
@@ -46,4 +46,11 @@ test('baris bermasalah diberi alasan', () => {
   assert.match(tolak({ tanggal_perolehan: '2027-01-01' }), /melewati hari ini/)
   assert.match(tolak({ nilai_perolehan: '0' }), /lebih dari nol/)
   assert.match(tolak({}, rujukan({ skpdWajib: 'Dinas Kesehatan' })), /hanya dapat mencatat/)
+})
+
+test('kunci duplikat mengabaikan huruf besar, spasi ganda, dan jam perolehan', () => {
+  const a = { nama: 'Meja Kerja', golongan: '1.3.2.01', skpdId: 's1', lokasiId: 'l1', tanggalPerolehan: '2026-01-05', nilaiPerolehan: 1500000.5 }
+  assert.equal(kunciAset(a), kunciAset({ ...a, nama: 'meja  kerja ', tanggalPerolehan: '2026-01-05T05:00:00.000Z', nomorDokumen: '' }))
+  assert.notEqual(kunciAset(a), kunciAset({ ...a, ruangan: 'Ruang 2' }))
+  assert.notEqual(kunciAset(a), kunciAset({ ...a, nilaiPerolehan: 1500000 }))
 })

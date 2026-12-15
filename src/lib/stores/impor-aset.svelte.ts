@@ -28,13 +28,15 @@ class ImporAset {
   sisa = $state<number | null>(null)
   /** Naik setiap ada aset baru tersimpan, supaya daftar aset tahu kapan memuat ulang. */
   versi = $state(0)
+  /** Naik saat pengguna memilih "Lihat data aset", supaya daftar kembali ke urutan terbaru. */
+  lihat = $state(0)
   #pembatal: AbortController | null = null
 
   get berjalan(): boolean {
     return this.status === 'berjalan'
   }
 
-  async mulai(berkas: string, baris: BarisImpor[]): Promise<void> {
+  async mulai(berkas: string, baris: BarisImpor[], izinkanKembar = false): Promise<void> {
     if (this.berjalan) return
     const pembatal = new AbortController()
     this.#pembatal = pembatal
@@ -48,12 +50,13 @@ class ImporAset {
     this.sisa = null
     window.addEventListener('beforeunload', tahanTutup)
     const mulaiMs = Date.now()
+    const imporId = `imp-${mulaiMs.toString(36)}`
     try {
       const { dihentikan } = await kirimBertahap(
         baris,
         BATCH_ASET,
         async (batch, awal) => {
-          const hasil = await api.assets.impor(batch)
+          const hasil = await api.assets.impor({ baris: batch, imporId, awal, izinkanKembar })
           // Dibuang (keluar akun) saat permintaan berjalan: jangan menulis ke pekerjaan berikutnya.
           if (this.#pembatal !== pembatal) return
           this.ditambahkan += hasil.ditambahkan

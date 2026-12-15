@@ -47,6 +47,20 @@ export function tanggalBaris(teks: string): string {
 const cariPilihan = <T extends string>(teks: string, label: Record<T, string>): T | undefined =>
   (Object.keys(label) as T[]).find((k) => rapi(k) === rapi(teks).replace(/\s+/g, '_') || rapi(label[k]) === rapi(teks))
 
+type CiriAset = Pick<
+  Asset,
+  'nama' | 'kodeRekening' | 'golongan' | 'skpdId' | 'lokasiId' | 'ruangan' | 'tanggalPerolehan' | 'nilaiPerolehan' | 'nomorDokumen' | 'merk' | 'tipe' | 'spesifikasi'
+>
+
+/** Dua aset dengan kunci sama dianggap duplikat. */
+export const kunciAset = (a: Partial<CiriAset>): string =>
+  JSON.stringify(
+    [
+      a.nama, a.kodeRekening ?? a.golongan, a.skpdId, a.lokasiId, a.ruangan, a.tanggalPerolehan?.slice(0, 10),
+      Math.round((a.nilaiPerolehan ?? 0) * 100), a.nomorDokumen, a.merk, a.tipe, a.spesifikasi,
+    ].map((v) => rapi(String(v ?? '')).replace(/\s+/g, ' ')),
+  )
+
 export type HasilBaris = { aset: Partial<Asset> & { umurBawaan?: number }; galat?: undefined } | { galat: string; aset?: undefined }
 
 export function siapkanRujukan(r: RujukanAset) {

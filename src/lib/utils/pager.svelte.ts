@@ -54,6 +54,10 @@ export function createPager<T>(fetcher: PageFetcher<T>, options: { size?: number
       size = next
       page = 0
     },
+    setSort(next: string) {
+      sort = next
+      page = 0
+    },
     toggleSort(key: string) {
       const [field, dir] = sort.split(',')
       sort = field === key && dir === 'asc' ? `${key},desc` : `${key},asc`

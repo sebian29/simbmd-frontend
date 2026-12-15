@@ -511,6 +511,33 @@ export const rkbmds: RkbmdItem[] = Array.from({ length: 26 }, (_, i) => {
   }
 })
 
+/* Contoh tetap agar pengurus Dinas Pendidikan punya RKBMD yang bisa diteruskan menjadi pengadaan. */
+{
+  const skpd = skpdList[0]
+  const kode = kodefikasiBarang.find((k) => k.kode === '1.3.2.02.01')!
+  const diajukanPada = hoursAgo(24 * 20)
+  rkbmds.push({
+    id: `rkbm-${String(rkbmds.length + 1).padStart(3, '0')}`,
+    nomor: `RKBMD/${skpd.singkatan}/${String(rkbmds.length + 1).padStart(3, '0')}/2026`,
+    tahunAnggaran: 2026,
+    skpdNama: skpd.nama,
+    jenis: 'PENGADAAN',
+    kodeBarang: kode.kode,
+    namaBarang: kode.nama,
+    kib: 'B',
+    jumlah: 20,
+    satuan: 'Unit',
+    program: 'Penyediaan sarana dan prasarana kerja',
+    kebutuhanMaksimum: 25,
+    jumlahOptimalisasi: 5,
+    kebutuhanRiil: 20,
+    status: 'DISETUJUI',
+    diajukanOleh: skpd.pengurusBarang,
+    diajukanPada,
+    workflowHistory: seedWorkflowHistory('DISETUJUI', diajukanPada, skpd.pengurusBarang),
+  })
+}
+
 /* ─────────────────────────── Pengadaan ─────────────────────────── */
 
 export const procurements: Procurement[] = Array.from({ length: 18 }, (_, i) => {

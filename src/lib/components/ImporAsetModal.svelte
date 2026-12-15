@@ -16,6 +16,7 @@
   let baris = $state.raw<BarisImpor[]>([])
   let baca = $state<KemajuanBaca | null>(null)
   let galat = $state('')
+  let izinkanKembar = $state(false)
   let pekerja: Worker | null = null
 
   const asing = $derived(baris.length ? kolomAsing('aset', baris) : [])
@@ -65,7 +66,7 @@
   }
 
   const mulai = () => {
-    void imporAset.mulai(berkas, baris)
+    void imporAset.mulai(berkas, baris, izinkanKembar)
     onclose()
   }
 </script>
@@ -116,7 +117,14 @@
           </tbody>
         </table>
       </div>
-      <p class="text-muted text-sm">Mengimpor berkas yang sama dua kali membuat aset ganda.</p>
+      <p class="text-muted text-sm">
+        Baris duplikat ditolak. Duplikat berarti nama, kode, SKPD, lokasi, ruangan, tanggal, nilai, nomor dokumen, merk, tipe, dan spesifikasinya sama.
+      </p>
+      <label class="checkbox">
+        <input type="checkbox" bind:checked={izinkanKembar} />
+        Baris kembar di berkas ini adalah barang berbeda (misalnya 10 kursi yang sama)
+      </label>
+      {#if izinkanKembar}<p class="text-muted text-sm">Baris yang sama dengan aset yang sudah terdaftar tetap ditolak.</p>{/if}
     {/if}
   {/if}
   {#snippet footer()}

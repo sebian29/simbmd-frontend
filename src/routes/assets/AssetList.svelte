@@ -1,6 +1,6 @@
 <script lang="ts">
   import { registerRingkas } from '$lib/kode-register'
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import { api } from '$lib/api'
   import { router } from '$lib/router.svelte'
   import { createPager } from '$lib/utils/pager.svelte'
@@ -56,6 +56,11 @@
   $effect(() => {
     void imporAset.versi // muat ulang saat impor di latar menambah aset
     void pager.load({ ...filters })
+  })
+
+  // "Lihat data aset" pada panel impor: kembali ke halaman pertama, terbaru di atas.
+  $effect(() => {
+    if (imporAset.lihat) untrack(() => pager.setSort('updatedAt,desc'))
   })
 
   $effect(() => {

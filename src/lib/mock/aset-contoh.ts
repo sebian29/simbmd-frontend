@@ -99,6 +99,9 @@ export function pembuatAset(bahan: BahanAset): (i: number) => Asset {
   const sekarang = new Date()
   const tengahHari = Date.UTC(sekarang.getFullYear(), sekarang.getMonth(), sekarang.getDate(), 5)
   const tanggal = Array.from({ length: RENTANG_HARI + 40 }, (_, umurHari) => new Date(tengahHari - umurHari * HARI).toISOString())
+  // Sebelum siang, "tengah hari ini" masih di masa depan dan akan menimpa urutan data yang baru dicatat.
+  const sejamLalu = new Date(sekarang.getTime() - 3_600_000).toISOString()
+  const lampau = (iso: string) => (iso < sejamLalu ? iso : sejamLalu)
   const lokasiPer = new Map(bahan.skpd.map((s) => [s.id, bahan.lokasi.filter((l) => l.skpdNama === s.nama)]))
   const rekening = new Map(bahan.kodefikasi.map((k) => [k.id, k]))
   const unit = new Map(bahan.skpd.map((s) => [s.id, ['Sekretariat', 'Bidang Umum', 'Bidang Keuangan', 'Sub Bagian Aset', 'UPTD'].map((u) => `${s.singkatan}, ${u}`)]))
@@ -175,7 +178,7 @@ export function pembuatAset(bahan: BahanAset): (i: number) => Asset {
       pengurusBarang: skpd.pengurusBarang,
       penanggungJawab: pick(['Kepala Dinas', 'Sekretaris', 'Kasubbag Umum', 'Kepala UPTD']),
       createdAt: perolehan,
-      updatedAt: tanggal[int(0, Math.min(39, umurHari))],
+      updatedAt: lampau(tanggal[int(0, Math.min(39, umurHari))]),
       createdBy: skpd.pengurusBarang,
     }
 

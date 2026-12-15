@@ -408,7 +408,8 @@ Impor aset dari CSV atau Excel. Berkas diurai di peramban, lalu dikirim bertahap
 paling banyak 500). Semua nilai berupa teks mentah per kolom.
 
 ```json
-{ "baris": [ { "nama": "Laptop Staf", "kode": "1.3.2.02.01.01.01.01", "skpd": "DISDIK", "lokasi": "Gedung A DISDIK",
+{ "imporId": "imp-abc123", "awal": 0, "izinkanKembar": false,
+  "baris": [ { "nama": "Laptop Staf", "kode": "1.3.2.02.01.01.01.01", "skpd": "DISDIK", "lokasi": "Gedung A DISDIK",
   "tanggal_perolehan": "2026-03-15", "nilai_perolehan": "14.500.000,00" } ] }
 ```
 
@@ -419,7 +420,13 @@ Peran: `SUPER_ADMIN`, `ADMIN_BMD`, `PENGURUS_BARANG`, `PENYIMPAN_BARANG`; dua pe
 sendiri. Aturan baris ada di `src/lib/impor-aset.ts` dan wajib diulang di server: kode barang aktif pada master
 kodefikasi, lokasi milik SKPD, tanggal tidak melewati hari ini, nilai lebih dari nol.
 
-Server belum memeriksa duplikat, jadi mengirim berkas yang sama dua kali membuat aset ganda.
+Duplikat ditolak lewat `galat`, dengan pesan yang diawali `Duplikat`. Dua aset duplikat bila nama, kode barang,
+SKPD, lokasi, ruangan, tanggal perolehan, nilai, nomor dokumen, merk, tipe, dan spesifikasinya sama (tanpa
+membedakan huruf besar dan spasi ganda; lihat `kunciAset`). `imporId` sama untuk semua permintaan satu berkas dan
+`awal` adalah indeks baris pertama kiriman, sehingga pesan bisa menyebut nomor baris kembarannya. Bila
+`izinkanKembar` bernilai `true`, baris kembar di dalam satu berkas diterima; yang sudah terdaftar sebelumnya tetap ditolak.
+
+`GET /assets` tanpa `sort` diurutkan `updatedAt,desc`, sehingga aset yang baru diimpor tampil paling atas.
 
 ### Kode register dan NIBAR
 
