@@ -117,6 +117,12 @@ npm test
 
 ---
 
+## Demo di GitHub Pages
+
+<https://sebian29.github.io/simbmd-frontend/> berjalan dengan data contoh (`.env.pages`), tanpa backend. Semua
+perubahan hilang saat halaman dimuat ulang. Setiap push ke `main` menerbitkan ulang lewat
+`.github/workflows/pages.yml`.
+
 ## Akun Demo
 
 Mode demo menyediakan akun berikut (password mengikuti kolom terakhir):
