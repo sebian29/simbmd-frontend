@@ -20,9 +20,13 @@ import type {
 } from '$lib/types'
 import type { PosAset } from '$lib/types'
 import { POS_NON_KIB_LABEL, posAset } from '$lib/reklasifikasi'
+import { masaRingkas, rincianKapitalisasi, ringkasTahun } from '$lib/penyusutan'
+import { bandingTeks, halamanTerurut } from '$lib/pilih'
+import { susunanKib } from './kib-kolom'
 import {
   KIB_REF,
   KONDISI_LABEL,
+  WORKFLOW_STATUS_LABEL,
 } from '$lib/types'
 import type { IconName } from '$lib/components/icons'
 import { formatDate, formatNumber, formatRupiah, titleCase } from './format'
@@ -121,6 +125,8 @@ export interface LaporanFilter {
   tahun?: string
   tahunDari?: string
   tahunSampai?: string
+  /** Posisi laporan penyusutan per 31 Desember tahun ini. */
+  tahunPelaporan?: string
   dari?: string
   sampai?: string
 }
@@ -137,6 +143,8 @@ export interface LaporanContext {
   pejabat?: PejabatDaerah
   filter: LaporanFilter
   generatedAt: Date
+  /** Batas baris rincian per tabel. Jumlah dan total tetap dihitung dari seluruh data. */
+  batasBaris?: number
 }
 
 export type LaporanAlign = 'left' | 'center' | 'right'
@@ -151,6 +159,7 @@ export interface LaporanColumn {
   strong?: boolean
 }
 
+/** Kunci `merah` bernilai 1 menandai baris pemeliharaan, dicetak dengan huruf merah. */
 export type LaporanRow = Record<string, string | number | null | undefined>
 
 export interface LaporanTable {
@@ -161,6 +170,8 @@ export interface LaporanTable {
   totals?: LaporanRow
   /** Mulai halaman baru saat dicetak (dipakai antar golongan KIB). */
   breakBefore?: boolean
+  /** Tampilkan baris nomor kolom di bawah judul. */
+  nomorKolom?: boolean
   emptyText?: string
 }
 
@@ -179,6 +190,8 @@ export interface LaporanSignature {
 }
 
 export interface LaporanDokumen {
+  /** Bawaan potret. */
+  lanskap?: boolean
   jenis: LaporanJenis
   kode: string
   judul: string
@@ -198,7 +211,7 @@ export interface LaporanDokumen {
   jumlahBaris: number
 }
 
-const MUTASI_LABEL: Record<AssetMutation['jenis'], string> = {
+export const MUTASI_LABEL: Record<AssetMutation['jenis'], string> = {
   REKLASIFIKASI: 'Reklasifikasi',
   PEROLEHAN: 'Perolehan',
   MUTASI_INTERNAL: 'Mutasi Internal',
@@ -208,6 +221,7 @@ const MUTASI_LABEL: Record<AssetMutation['jenis'], string> = {
   PEMELIHARAAN: 'Pemeliharaan',
   PEMANFAATAN: 'Pemanfaatan',
   PENGHAPUSAN: 'Penghapusan',
+  OPNAME: 'Opname',
 }
 
 const BENTUK_LABEL: Record<Utilization['bentuk'], string> = {
@@ -229,6 +243,23 @@ const CARA_HAPUS_LABEL: Record<Disposal['cara'], string> = {
 
 const sumAssets = (rows: Asset[], key: 'nilaiPerolehan' | 'nilaiBuku'): number =>
   rows.reduce((total, row) => total + Number(row[key] ?? 0), 0)
+
+/** Sekali lintasan; memfilter berulang per kelompok terlalu lambat untuk data besar. */
+const kelompokkan = <K>(rows: Asset[], kunci: (asset: Asset) => K): Map<K, Asset[]> => {
+  const hasil = new Map<K, Asset[]>()
+  for (const row of rows) {
+    const k = kunci(row)
+    const isi = hasil.get(k)
+    if (isi) isi.push(row)
+    else hasil.set(k, [row])
+  }
+  return hasil
+}
+
+const catatanBatas = (ditampilkan: number, total: number, apa: string): string | undefined =>
+  ditampilkan < total
+    ? `Ditampilkan ${formatNumber(ditampilkan)} dari ${formatNumber(total)} ${apa}. Jumlah dan total dihitung dari seluruh data. Persempit filter untuk mencetak rincian lengkap.`
+    : undefined
 
 const isKib = (value: string): value is KibCode => KIB_KEYS.includes(value as KibCode)
 
@@ -254,6 +285,15 @@ const filterTahunEntry = (ctx: LaporanContext): { label: string; value: string }
   label: 'Tahun Perolehan',
   value: ctx.filter.tahun ? `Tahun ${ctx.filter.tahun}` : 'Semua tahun',
 })
+
+const filterTahunKegiatan = (ctx: LaporanContext, label: string): { label: string; value: string } => ({
+  label,
+  value: ctx.filter.tahun ? `Tahun ${ctx.filter.tahun}` : 'Semua tahun',
+})
+
+/** Laporan kegiatan: tahun pada filter adalah tahun kegiatan, bukan tahun perolehan barang. */
+const periodeKegiatan = (ctx: LaporanContext): string =>
+  ctx.filter.tahun && !ctx.filter.dari && !ctx.filter.sampai ? `Tahun ${ctx.filter.tahun}` : periodeLabel(ctx)
 
 const filterTahunRangeEntry = (ctx: LaporanContext): { label: string; value: string } => {
   const { tahunDari, tahunSampai } = ctx.filter
@@ -281,7 +321,7 @@ const periodeLabel = (ctx: LaporanContext): string => {
   if (tahunDari || tahunSampai) {
     return `Tahun Perolehan ${tahunDari ? tahunDari : 'awal'} s.d. ${tahunSampai ? tahunSampai : 'sekarang'}`
   }
-  if (tahun) return `Tahun Anggaran ${tahun}`
+  if (tahun) return `Perolehan tahun ${tahun}`
   return `Posisi data per ${formatDate(ctx.generatedAt, 'long')}`
 }
 
@@ -357,19 +397,19 @@ const defOf = (jenis: LaporanJenis): LaporanDef =>
 
 function buildRekap(ctx: LaporanContext): LaporanDokumen {
   const skpdId = ctx.filter.skpdId
+  const perSkpd = kelompokkan(ctx.assets, (asset) => asset.skpdId)
+  const perPos = kelompokkan(ctx.assets, posAset)
   const skpdRows: LaporanRow[] = ctx.skpdList
-    .filter((skpd) => !skpdId || skpd.id === skpdId)
+    .filter((skpd) => (skpdId ? skpd.id === skpdId : perSkpd.has(skpd.id)))
     .map((skpd, index) => {
-      const owned = ctx.assets.filter((asset) => asset.skpdId === skpd.id)
+      const owned = perSkpd.get(skpd.id) ?? []
+      const posMilik = kelompokkan(owned, posAset)
       const row: LaporanRow = { no: index + 1, skpd: skpd.singkatan }
-      for (const kib of POS_KEYS) {
-        row[kib] = owned.filter((asset) => posAset(asset) === kib).length
-      }
+      for (const kib of POS_KEYS) row[kib] = posMilik.get(kib)?.length ?? 0
       row.jumlah = owned.length
       row.nilai = sumAssets(owned, 'nilaiPerolehan')
       return row
     })
-    .filter((row) => Boolean(skpdId) || Number(row.jumlah) > 0)
 
   const skpdTotals: LaporanRow = { no: '', skpd: 'JUMLAH' }
   for (const kib of POS_KEYS) {
@@ -379,7 +419,7 @@ function buildRekap(ctx: LaporanContext): LaporanDokumen {
   skpdTotals.nilai = skpdRows.reduce((total, row) => total + Number(row.nilai ?? 0), 0)
 
   const kibRows: LaporanRow[] = POS_KEYS.map((kib) => {
-    const owned = ctx.assets.filter((asset) => posAset(asset) === kib)
+    const owned = perPos.get(kib) ?? []
     return {
       kib: posKode(kib),
       uraian: posNama(kib),
@@ -450,97 +490,90 @@ function buildRekap(ctx: LaporanContext): LaporanDokumen {
 
 function buildKib(ctx: LaporanContext): LaporanDokumen {
   const tables: LaporanTable[] = []
-  const skpdSingkatan = new Map(ctx.skpdList.map((skpd) => [skpd.id, skpd.singkatan]))
-  let nomorTabel = 0
+  const perPos = kelompokkan(ctx.assets, posAset)
+  // Batas dibagi rata agar tiap golongan tetap punya contoh rincian.
+  const kuota = ctx.batasBaris ? Math.ceil(ctx.batasBaris / Math.max(1, perPos.size)) : Infinity
+  const urut = (a: Asset, b: Asset) => bandingTeks(a.kodeRegister, b.kodeRegister) || bandingTeks(a.id, b.id)
 
   for (const kib of POS_KEYS) {
-    const owned = ctx.assets
-      .filter((asset) => posAset(asset) === kib)
-      .sort((a, b) => a.kodeRegister.localeCompare(b.kodeRegister, 'id'))
-    if (owned.length === 0) continue
+    const owned = perPos.get(kib)
+    if (!owned) continue
 
-    const total = sumAssets(owned, 'nilaiPerolehan')
+    const ambil = Math.min(owned.length, kuota)
+    const susunan = susunanKib(kib)
     tables.push({
       title: kib === 'LAIN' ? 'Aset Lainnya' : kib === 'SEJARAH' ? 'Daftar Barang Bersejarah (di luar neraca, tanpa nilai)' : `KIB ${kib} - ${KIB_REF[kib].nama}`,
-      breakBefore: nomorTabel > 0,
-      columns: [
-        { key: 'no', label: 'No.', align: 'center', width: '4%' },
-        { key: 'kodeRegister', label: 'Kode Register', width: '15%' },
-        { key: 'nama', label: 'Nama Barang', width: '20%' },
-        { key: 'jenis', label: 'Jenis / Spesifikasi', width: '15%' },
-        { key: 'skpd', label: 'SKPD', width: '8%' },
-        { key: 'lokasi', label: 'Lokasi', width: '10%' },
-        { key: 'tanggal', label: 'Tgl Perolehan', align: 'center', width: '7%', format: 'date' },
-        { key: 'nilai', label: 'Nilai Perolehan', align: 'right', width: '14%', format: 'currency' },
-        { key: 'kondisi', label: 'Kondisi', align: 'center', width: '7%' },
-      ],
-      rows: owned.map((asset, index) => ({
-        no: index + 1,
-        kodeRegister: asset.kodeRegister,
-        nama: asset.nama,
-        jenis: asset.jenis,
-        skpd: skpdSingkatan.get(asset.skpdId) ?? asset.skpdNama,
-        lokasi: asset.ruangan ? `${asset.lokasiNama} (${asset.ruangan})` : asset.lokasiNama,
-        tanggal: asset.tanggalPerolehan,
-        nilai: asset.nilaiPerolehan,
-        kondisi: KONDISI_LABEL[asset.kondisi],
-      })),
+      note: catatanBatas(ambil, owned.length, 'barang pada golongan ini'),
+      breakBefore: tables.length > 0,
+      nomorKolom: true,
+      columns: susunan.columns,
+      rows: halamanTerurut(owned, urut, 0, ambil).map((asset, index) => susunan.baris(asset, index + 1)),
       totals: {
         no: '',
-        kodeRegister: 'JUMLAH',
-        nama: `${formatNumber(owned.length)} unit`,
-        nilai: total,
+        nama: `JUMLAH ${formatNumber(owned.length)} unit`,
+        nilai: sumAssets(owned, 'nilaiPerolehan'),
       },
     })
-    nomorTabel += 1
   }
 
   const totalNilai = sumAssets(ctx.assets, 'nilaiPerolehan')
   const totalBuku = sumAssets(ctx.assets, 'nilaiBuku')
-  const intra = ctx.assets.filter((asset) => asset.komptabilitas === 'INTRAKOMPTABEL').length
-  const ekstra = ctx.assets.filter((asset) => asset.komptabilitas === 'EKSTRAKOMPTABEL').length
+  let intra = 0
+  let ekstra = 0
+  for (const asset of ctx.assets) {
+    if (asset.komptabilitas === 'INTRAKOMPTABEL') intra += 1
+    else if (asset.komptabilitas === 'EKSTRAKOMPTABEL') ekstra += 1
+  }
 
-  return dokumenBase(
-    ctx,
-    defOf('KIB'),
-    'Daftar Inventaris Barang per Golongan KIB',
-    [filterSkpdEntry(ctx), filterKibEntry(ctx), filterTahunEntry(ctx)],
-    [
-      { label: 'Jumlah Aset', value: `${formatNumber(ctx.assets.length)} unit` },
-      { label: 'Nilai Perolehan', value: formatRupiah(totalNilai) },
-      { label: 'Nilai Buku', value: formatRupiah(totalBuku) },
-      {
-        label: 'Komptabilitas',
-        value: `${formatNumber(intra)} intra`,
-        hint: `${formatNumber(ekstra)} ekstrakomptabel`,
-      },
-    ],
-    tables,
-    ctx.assets.length,
-  )
+  return {
+    ...dokumenBase(
+      ctx,
+      defOf('KIB'),
+      'Daftar Inventaris Barang per Golongan KIB',
+      [filterSkpdEntry(ctx), filterKibEntry(ctx), filterTahunEntry(ctx)],
+      [
+        { label: 'Jumlah Aset', value: `${formatNumber(ctx.assets.length)} unit` },
+        { label: 'Nilai Perolehan', value: formatRupiah(totalNilai) },
+        { label: 'Nilai Buku', value: formatRupiah(totalBuku) },
+        {
+          label: 'Komptabilitas',
+          value: `${formatNumber(intra)} intra`,
+          hint: `${formatNumber(ekstra)} ekstrakomptabel`,
+        },
+      ],
+      tables,
+      ctx.assets.length,
+    ),
+    lanskap: true,
+  }
 }
 
 /* ──────────────────────────── Mutasi BMD ──────────────────────────── */
 
-function buildMutasi(ctx: LaporanContext): LaporanDokumen {
-  const byId = new Map(ctx.assets.map((asset) => [asset.id, asset]))
-  const { dari = '', sampai = '' } = ctx.filter
+function buildMutasi(ctx: LaporanContext, semua: Asset[]): LaporanDokumen {
+  // Dicari di seluruh aset: mutasi penghapusan justru milik barang yang sudah keluar dari daftar.
+  const dicari = new Set(ctx.mutations.map((m) => m.assetId))
+  const byId = new Map<string, Asset>()
+  for (const asset of semua) if (dicari.has(asset.id)) byId.set(asset.id, asset)
+  const { dari = '', sampai = '', skpdId, kib } = ctx.filter
 
   const filtered = ctx.mutations
-    .filter((mutation) => byId.has(mutation.assetId))
+    // Barang yang sudah pindah SKPD tidak ada lagi di daftar aset SKPD asal.
+    .filter((m) => byId.has(m.assetId) || Boolean(skpdId && m.skpdTerkait?.includes(skpdId) && (!kib || m.kib === kib)))
     .filter((mutation) => !dari || mutation.tanggal.slice(0, 10) >= dari)
     .filter((mutation) => !sampai || mutation.tanggal.slice(0, 10) <= sampai)
     .sort((a, b) => b.tanggal.localeCompare(a.tanggal))
 
-  const rows: LaporanRow[] = filtered.map((mutation, index) => {
+  const rows: LaporanRow[] = filtered.slice(0, ctx.batasBaris).map((mutation, index) => {
     const asset = byId.get(mutation.assetId)
     return {
       no: index + 1,
       tanggal: mutation.tanggal,
-      kodeRegister: asset?.kodeRegister ?? '-',
-      nama: asset?.nama ?? '-',
+      kodeRegister: asset?.kodeRegister ?? mutation.kodeRegister ?? '-',
+      nama: asset?.nama ?? mutation.asetNama ?? '-',
       jenis: MUTASI_LABEL[mutation.jenis] ?? mutation.jenis,
-      keterangan: mutation.keterangan,
+      keterangan:
+        mutation.dari && mutation.ke ? `${mutation.keterangan} (${mutation.dari} ke ${mutation.ke})` : mutation.keterangan,
       nilai: mutation.nilai,
       oleh: mutation.oleh,
     }
@@ -577,6 +610,7 @@ function buildMutasi(ctx: LaporanContext): LaporanDokumen {
     [
       {
         title: 'A. Rincian Mutasi BMD',
+        note: catatanBatas(rows.length, filtered.length, 'mutasi'),
         columns: [
           { key: 'no', label: 'No.', align: 'center', width: '4%' },
           { key: 'tanggal', label: 'Tanggal', align: 'center', width: '9%', format: 'date' },
@@ -611,12 +645,14 @@ function buildKondisi(ctx: LaporanContext): LaporanDokumen {
   const skpdId = ctx.filter.skpdId
 
   const countKondisi = (rows: Asset[], kondisi: Kondisi): number =>
-    rows.filter((asset) => asset.kondisi === kondisi).length
+    rows.reduce((jumlah, asset) => jumlah + (asset.kondisi === kondisi ? 1 : 0), 0)
 
+  const perSkpd = kelompokkan(ctx.assets, (asset) => asset.skpdId)
+  const perPos = kelompokkan(ctx.assets, posAset)
   const skpdRows: LaporanRow[] = ctx.skpdList
-    .filter((skpd) => !skpdId || skpd.id === skpdId)
+    .filter((skpd) => (skpdId ? skpd.id === skpdId : perSkpd.has(skpd.id)))
     .map((skpd, index) => {
-      const owned = ctx.assets.filter((asset) => asset.skpdId === skpd.id)
+      const owned = perSkpd.get(skpd.id) ?? []
       return {
         no: index + 1,
         skpd: skpd.singkatan,
@@ -627,7 +663,6 @@ function buildKondisi(ctx: LaporanContext): LaporanDokumen {
         nilai: sumAssets(owned, 'nilaiPerolehan'),
       }
     })
-    .filter((row) => Boolean(skpdId) || Number(row.jumlah) > 0)
 
   const skpdTotals: LaporanRow = { no: '', skpd: 'JUMLAH' }
   for (const key of ['baik', 'rusakRingan', 'rusakBerat', 'jumlah', 'nilai']) {
@@ -635,7 +670,7 @@ function buildKondisi(ctx: LaporanContext): LaporanDokumen {
   }
 
   const kibRows: LaporanRow[] = POS_KEYS.map((kib) => {
-    const owned = ctx.assets.filter((asset) => posAset(asset) === kib)
+    const owned = perPos.get(kib) ?? []
     return {
       kib: posKode(kib),
       uraian: posNama(kib),
@@ -742,7 +777,7 @@ function buildOpname(ctx: LaporanContext): LaporanDokumen {
   const selisih = filtered.reduce((total, session) => total + session.selisihNilai, 0)
   const progress = totalAset > 0 ? (sudahDicek / totalAset) * 100 : 0
 
-  return dokumenBase(
+  const dokumen = dokumenBase(
     ctx,
     defOf('OPNAME'),
     'Laporan Pelaksanaan Opname Fisik dan Sensus Barang Milik Daerah',
@@ -774,6 +809,7 @@ function buildOpname(ctx: LaporanContext): LaporanDokumen {
     ],
     filtered.length,
   )
+  return { ...dokumen, periode: periodeKegiatan(ctx) }
 }
 
 /* ─────────────────── Pemanfaatan & penghapusan aset ─────────────────── */
@@ -789,6 +825,7 @@ function buildPemanfaatanPenghapusan(ctx: LaporanContext): LaporanDokumen {
   const skpd = selectedSkpd(ctx)
 
   const utilizations = ctx.utilizations
+    .filter((item) => !skpd || item.skpdNama === skpd.nama)
     .filter((item) => inPeriod(item.periodeMulai, item.periodeSelesai, ctx.filter))
     .sort((a, b) => b.periodeMulai.localeCompare(a.periodeMulai))
 
@@ -826,13 +863,13 @@ function buildPemanfaatanPenghapusan(ctx: LaporanContext): LaporanDokumen {
   const totalBukuHapus = disposals.reduce((total, item) => total + item.nilaiBuku, 0)
   const totalJual = disposals.reduce((total, item) => total + Number(item.nilaiJual ?? 0), 0)
 
-  return dokumenBase(
+  const dokumen = dokumenBase(
     ctx,
     defOf('PEMANFAATAN_PENGHAPUSAN'),
     'Laporan Pemanfaatan dan Penghapusan Barang Milik Daerah',
-    [filterSkpdEntry(ctx), filterTahunEntry(ctx), filterRentangEntry(ctx)],
+    [filterSkpdEntry(ctx), filterTahunKegiatan(ctx, 'Tahun Perjanjian / Usulan'), filterRentangEntry(ctx)],
     [
-      { label: 'Perjanjian Pemanfaatan', value: `${formatNumber(utilizations.length)} perjanjian`, hint: formatRupiah(totalPemanfaatan) },
+      { label: 'Perjanjian Pemanfaatan', value: `${formatNumber(utilizations.length)} perjanjian` },
       { label: 'Nilai Pemanfaatan', value: formatRupiah(totalPemanfaatan) },
       { label: 'Usulan Penghapusan', value: `${formatNumber(disposals.length)} usulan` },
       { label: 'Nilai Buku Dihapus', value: formatRupiah(totalBukuHapus), hint: `Nilai jual ${formatRupiah(totalJual)}` },
@@ -840,9 +877,6 @@ function buildPemanfaatanPenghapusan(ctx: LaporanContext): LaporanDokumen {
     [
       {
         title: 'A. Perjanjian Pemanfaatan BMD',
-        note: skpd
-          ? 'Filter SKPD hanya berlaku pada tabel penghapusan karena data pemanfaatan belum menyimpan atribut SKPD.'
-          : undefined,
         columns: [
           { key: 'no', label: 'No.', align: 'center', width: '4%' },
           { key: 'nomor', label: 'Nomor', width: '11%' },
@@ -867,8 +901,8 @@ function buildPemanfaatanPenghapusan(ctx: LaporanContext): LaporanDokumen {
           { key: 'kodeRegister', label: 'Kode Register', width: '13%' },
           { key: 'skpd', label: 'SKPD', width: '12%' },
           { key: 'cara', label: 'Cara', width: '9%' },
-          { key: 'nilaiBuku', label: 'Nilai Buku', align: 'right', width: '10%', format: 'currency' },
-          { key: 'nilaiJual', label: 'Nilai Jual', align: 'right', width: '9%', format: 'currency' },
+          { key: 'nilaiBuku', label: 'Nilai Buku (Rp)', align: 'right', width: '10%', format: 'currency' },
+          { key: 'nilaiJual', label: 'Nilai Jual (Rp)', align: 'right', width: '9%', format: 'currency' },
           { key: 'status', label: 'Status', align: 'center', width: '7%' },
           { key: 'tanggal', label: 'Tanggal', align: 'center', width: '8%', format: 'date' },
         ],
@@ -879,159 +913,163 @@ function buildPemanfaatanPenghapusan(ctx: LaporanContext): LaporanDokumen {
     ],
     utilizations.length + disposals.length,
   )
+  return { ...dokumen, periode: periodeKegiatan(ctx) }
 }
 
 /* ───────────────────── Penyusutan Aset ───────────────────── */
 
 function buildPenyusutan(ctx: LaporanContext): LaporanDokumen {
   const { skpdId, tahunDari, tahunSampai } = ctx.filter
+  const tahunLapor = Number(ctx.filter.tahunPelaporan) || ctx.generatedAt.getFullYear()
 
-  let assets = ctx.assets.filter((asset) => {
+  const assets = ctx.assets.filter((asset) => {
     if (skpdId && asset.skpdId !== skpdId) return false
     // Pasal 24: aset bersejarah tidak disajikan di neraca, jadi tidak disusutkan.
     if (posAset(asset) === 'SEJARAH') return false
-    if (tahunDari || tahunSampai) {
-      const tahun = new Date(asset.tanggalPerolehan).getFullYear()
-      const dari = tahunDari ? Number(tahunDari) : 0
-      const sampai = tahunSampai ? Number(tahunSampai) : 9999
-      return tahun >= dari && tahun <= sampai
-    }
-    return true
+    const tahun = Number(asset.tanggalPerolehan.slice(0, 4))
+    if (tahun > tahunLapor) return false
+    return tahun >= Number(tahunDari || 0) && tahun <= Number(tahunSampai || 9999)
   })
 
-  // Urutkan berdasarkan tanggal perolehan lalu kode register
-  assets = assets.sort((a, b) => {
-    const ta = new Date(a.tanggalPerolehan).getTime()
-    const tb = new Date(b.tanggalPerolehan).getTime()
-    if (ta !== tb) return ta - tb
-    return String(a.kodeRegister).localeCompare(String(b.kodeRegister), 'id')
-  })
+  const pekerjaan = new Map(ctx.maintenance.map((m) => [`Pemeliharaan ${m.nomor}`, m]))
+  const namaKejadian = (sumber: string | undefined, nilai: number): string => {
+    const kerja = sumber ? pekerjaan.get(sumber) : undefined
+    if (kerja) return `${titleCase(kerja.jenis)} ${kerja.nomor}`
+    return sumber ?? (nilai > 0 ? 'Pemeliharaan' : 'Perubahan umur ekonomis')
+  }
 
-  const rows: LaporanRow[] = assets.map((asset, index) => {
-    const umur = asset.umurEkonomis > 0 ? asset.umurEkonomis : 1
-    const penyusutanTahunan = asset.nilaiPerolehan / umur
-    const akumulasi = Number(asset.akumulasiPenyusutan ?? 0)
-    const nilaiBuku = Math.max(0, asset.nilaiPerolehan - akumulasi)
-    return {
-      no: index + 1,
-      kodeRegister: asset.kodeRegister,
-      nama: asset.nama,
-      kib: posKode(posAset(asset)),
-      skpd: asset.skpdNama,
-      tanggalPerolehan: formatDate(asset.tanggalPerolehan, 'short'),
-      nilaiPerolehan: asset.nilaiPerolehan,
-      umurEkonomis: umur,
-      penyusutanTahunan,
-      akumulasiPenyusutan: akumulasi,
-      nilaiBuku,
-      masaManfaatSisa: asset.masaManfaatSisa > 0 ? asset.masaManfaatSisa : 0,
-      kondisi: asset.kondisi ? KONDISI_LABEL[asset.kondisi] : '-',
-    }
-  })
-
-  const totalNilai = rows.reduce((t, r) => t + Number(r.nilaiPerolehan ?? 0), 0)
-  const totalPenyusutanTahunan = rows.reduce((t, r) => t + Number(r.penyusutanTahunan ?? 0), 0)
-  const totalAkumulasi = rows.reduce((t, r) => t + Number(r.akumulasiPenyusutan ?? 0), 0)
-  const totalBuku = rows.reduce((t, r) => t + Number(r.nilaiBuku ?? 0), 0)
-  const totalUmurSisa = rows.reduce((t, r) => t + Number(r.masaManfaatSisa ?? 0), 0)
-
-  // Ringkasan penyusutan per tahun perolehan
+  // Total dan ringkasan per tahun dari seluruh aset; rincian hanya disusun sampai batas baris.
+  let totalNilai = 0
+  let totalAkumulasi = 0
+  let totalBuku = 0
   const perTahun = new Map<number, { jumlah: number; nilai: number; penyusutan: number }>()
   for (const asset of assets) {
-    const tahun = new Date(asset.tanggalPerolehan).getFullYear()
-    const umur = asset.umurEkonomis > 0 ? asset.umurEkonomis : 1
-    const penyusutan = asset.nilaiPerolehan / umur
-    const cur = perTahun.get(tahun) ?? { jumlah: 0, nilai: 0, penyusutan: 0 }
+    const r = ringkasTahun(asset, tahunLapor)
+    totalNilai += r.nilai
+    totalAkumulasi += r.akumulasi
+    totalBuku += r.nilaiBuku
+    const tahun = Number(asset.tanggalPerolehan.slice(0, 4))
+    let cur = perTahun.get(tahun)
+    if (!cur) perTahun.set(tahun, (cur = { jumlah: 0, nilai: 0, penyusutan: 0 }))
     cur.jumlah += 1
-    cur.nilai += asset.nilaiPerolehan
-    cur.penyusutan += penyusutan
-    perTahun.set(tahun, cur)
+    cur.nilai += r.nilai
+    cur.penyusutan += r.beban
+  }
+
+  // Urutkan berdasarkan tanggal perolehan lalu kode register
+  const urut = (a: Asset, b: Asset) =>
+    bandingTeks(a.tanggalPerolehan, b.tanggalPerolehan) || bandingTeks(a.kodeRegister, b.kodeRegister) || bandingTeks(a.id, b.id)
+  const ditampilkan = halamanTerurut(assets, urut, 0, Math.min(assets.length, ctx.batasBaris ?? assets.length))
+
+  const rows: LaporanRow[] = []
+  for (const asset of ditampilkan) {
+    for (const r of rincianKapitalisasi(asset, tahunLapor)) {
+      rows.push({
+        no: rows.length + 1,
+        nama: r.kejadian ? namaKejadian(r.kejadian.keterangan, r.nilai) : `${asset.nama}\n${asset.kodeRegister}`,
+        tahun: String(r.tahun),
+        nilai: r.nilai,
+        bukuSetelah: r.nilaiBukuSetelah,
+        umurAwal: masaRingkas(r.umurAwal),
+        persen: r.persen,
+        dilalui: masaRingkas(r.dilalui),
+        sisa: masaRingkas(r.sisa),
+        tambahan: masaRingkas(r.tambahan),
+        total: masaRingkas(r.total),
+        beban: r.bebanSetahun,
+        akumulasi: r.akumulasi,
+        nilaiBuku: r.nilaiBuku,
+        merah: r.kejadian && r.nilai > 0 ? 1 : 0,
+      })
+    }
   }
 
   const yearlyRows: LaporanRow[] = [...perTahun.entries()]
     .sort(([ta], [tb]) => ta - tb)
     .map(([tahun, data], index) => ({
       no: index + 1,
-      tahun,
+      tahun: String(tahun),
       jumlah: data.jumlah,
       nilaiPerolehan: data.nilai,
       penyusutanTahunan: data.penyusutan,
     }))
 
-  const yearlyTotals: LaporanRow = { no: '', tahun: '', jumlah: 'JUMLAH' }
+  const yearlyTotals: LaporanRow = { no: '', tahun: 'JUMLAH' }
+  yearlyTotals.jumlah = assets.length
   yearlyTotals.nilaiPerolehan = yearlyRows.reduce((t, r) => t + Number(r.nilaiPerolehan ?? 0), 0)
   yearlyTotals.penyusutanTahunan = yearlyRows.reduce(
     (t, r) => t + Number(r.penyusutanTahunan ?? 0),
     0,
   )
 
+  const totalPenyusutanTahunan = Number(yearlyTotals.penyusutanTahunan)
   const filterEntries: { label: string; value: string }[] = [
+    { label: 'Tahun Pelaporan', value: String(tahunLapor) },
     filterSkpdEntry(ctx),
     filterKibEntry(ctx),
     filterTahunRangeEntry(ctx),
   ]
 
-  return dokumenBase(
+  const dokumen = dokumenBase(
     ctx,
     defOf('PENYUSUTAN'),
-    'Jadwal Penyusutan dan Nilai Buku Aset Tetap per Tahun Perolehan',
+    `Perhitungan Penyusutan dan Kapitalisasi Pemeliharaan, Tahun Pelaporan ${tahunLapor}`,
     filterEntries,
     [
-      { label: 'Jumlah Aset', value: `${formatNumber(rows.length)} unit` },
+      { label: 'Jumlah Aset', value: `${formatNumber(assets.length)} unit` },
       { label: 'Nilai Perolehan', value: formatRupiah(totalNilai) },
-      { label: 'Penyusutan per Tahun', value: formatRupiah(totalPenyusutanTahunan) },
+      { label: `Beban Penyusutan ${tahunLapor}`, value: formatRupiah(totalPenyusutanTahunan) },
       { label: 'Akumulasi Penyusutan', value: formatRupiah(totalAkumulasi) },
       { label: 'Nilai Buku', value: formatRupiah(totalBuku) },
-      { label: 'Masa Manfaat Sisa (total)', value: `${formatNumber(totalUmurSisa)} tahun` },
     ],
     [
       {
         title: 'A. Rincian Penyusutan per Aset',
-        note: 'Penyusutan dihitung dengan metode garis lurus (nilai perolehan ÷ umur ekonomis).',
+        note: [`Angka dalam rupiah, posisi per 31 Desember ${tahunLapor}. Garis lurus per bulan. Baris merah adalah pemeliharaan atas aset induk di atasnya.`, catatanBatas(ditampilkan.length, assets.length, 'aset')].filter(Boolean).join(' '),
+        nomorKolom: true,
         columns: [
-          { key: 'no', label: 'No.', align: 'center', width: '4%' },
-          { key: 'kodeRegister', label: 'Kode Register', width: '13%' },
-          { key: 'nama', label: 'Nama Aset', width: '18%' },
-          { key: 'kib', label: 'KIB', align: 'center', width: '6%' },
-          { key: 'skpd', label: 'SKPD', width: '14%' },
-          { key: 'tanggalPerolehan', label: 'Tgl. Perolehan', align: 'center', width: '9%', format: 'date' },
-          { key: 'nilaiPerolehan', label: 'Nilai Perolehan', align: 'right', width: '11%', format: 'currency' },
-          { key: 'umurEkonomis', label: 'Umur Ekonomis', align: 'center', width: '8%', format: 'number' },
-          { key: 'penyusutanTahunan', label: 'Penyusutan/Tahun', align: 'right', width: '11%', format: 'currency' },
-          { key: 'akumulasiPenyusutan', label: 'Akumulasi Penyusutan', align: 'right', width: '11%', format: 'currency' },
-          { key: 'nilaiBuku', label: 'Nilai Buku', align: 'right', width: '11%', format: 'currency' },
-          { key: 'masaManfaatSisa', label: 'Masa Manfaat Sisa', align: 'center', width: '9%', format: 'number' },
-          { key: 'kondisi', label: 'Kondisi', align: 'center', width: '9%' },
+          { key: 'no', label: 'No. Urut', align: 'center', width: '3.5%' },
+          { key: 'nama', label: 'Jenis Barang / Nama Barang', width: '13.5%' },
+          { key: 'tahun', label: 'Tahun Perolehan', align: 'center', width: '5.5%' },
+          { key: 'nilai', label: 'Nilai Perolehan / Kapitalisasi', align: 'right', width: '8.5%', format: 'number' },
+          { key: 'bukuSetelah', label: 'Nilai Buku Setelah Kapitalisasi', align: 'right', width: '8.5%', format: 'number' },
+          { key: 'umurAwal', label: 'Umur Ekonomis Awal', align: 'center', width: '5.5%' },
+          { key: 'persen', label: '%', align: 'center', width: '3.5%', format: 'number' },
+          { key: 'dilalui', label: 'Masa Yang Dilalui', align: 'center', width: '5.5%' },
+          { key: 'sisa', label: 'Sisa Masa Manfaat', align: 'center', width: '5.5%' },
+          { key: 'tambahan', label: 'Tambahan Masa Manfaat', align: 'center', width: '5.5%' },
+          { key: 'total', label: 'Total Masa Manfaat', align: 'center', width: '5.5%' },
+          { key: 'beban', label: 'Beban Penyusutan per Tahun', align: 'right', width: '7.5%', format: 'number' },
+          { key: 'akumulasi', label: 'Akumulasi Penyusutan', align: 'right', width: '8%', format: 'number' },
+          { key: 'nilaiBuku', label: 'Nilai Buku', align: 'right', width: '8%', format: 'number' },
         ],
         rows,
         totals: {
           no: '',
-          kodeRegister: '',
           nama: 'JUMLAH',
-          nilaiPerolehan: totalNilai,
-          penyusutanTahunan: totalPenyusutanTahunan,
-          akumulasiPenyusutan: totalAkumulasi,
+          nilai: totalNilai,
+          akumulasi: totalAkumulasi,
           nilaiBuku: totalBuku,
-          masaManfaatSisa: totalUmurSisa,
         },
-        emptyText: 'Tidak ada aset pada rentang tahun perolehan yang dipilih.',
+        emptyText: 'Tidak ada aset pada tahun pelaporan dan filter yang dipilih.',
       },
       {
         title: 'B. Ringkasan Penyusutan per Tahun Perolehan',
         columns: [
           { key: 'no', label: 'No.', align: 'center', width: '4%' },
-          { key: 'tahun', label: 'Tahun Perolehan', align: 'center', width: '14%', format: 'number' },
+          { key: 'tahun', label: 'Tahun Perolehan', align: 'center', width: '14%' },
           { key: 'jumlah', label: 'Jumlah Aset', align: 'center', width: '12%', format: 'number' },
-          { key: 'nilaiPerolehan', label: 'Nilai Perolehan', align: 'right', width: '18%', format: 'currency' },
-          { key: 'penyusutanTahunan', label: 'Penyusutan per Tahun', align: 'right', width: '18%', format: 'currency' },
+          { key: 'nilaiPerolehan', label: 'Nilai Perolehan (Rp)', align: 'right', width: '18%', format: 'currency' },
+          { key: 'penyusutanTahunan', label: 'Penyusutan per Tahun (Rp)', align: 'right', width: '18%', format: 'currency' },
         ],
         rows: yearlyRows,
         totals: yearlyTotals,
         emptyText: 'Tidak ada data ringkasan per tahun.',
       },
     ],
-    rows.length + yearlyRows.length,
+    assets.length,
   )
+  return { ...dokumen, lanskap: true }
 }
 
 /* ───────────────────── Pemeliharaan Barang ───────────────────── */
@@ -1042,6 +1080,7 @@ function buildPemeliharaan(ctx: LaporanContext): LaporanDokumen {
 
   const items = ctx.maintenance
     .filter((item) => !skpd || item.skpdNama === skpd.nama)
+    .filter((item) => !ctx.filter.tahun || item.tanggalMulai.slice(0, 4) === ctx.filter.tahun)
     .filter((item) => !dari || item.tanggalMulai.slice(0, 10) >= dari)
     .filter((item) => !sampai || item.tanggalMulai.slice(0, 10) <= sampai)
     .sort((a, b) => b.tanggalMulai.localeCompare(a.tanggalMulai))
@@ -1073,18 +1112,18 @@ function buildPemeliharaan(ctx: LaporanContext): LaporanDokumen {
     nilaiTambahan: item.nilaiTambahan ?? 0,
     umurTambahan: item.umurTambahan ?? 0,
     status: STATUS_LABEL[item.status] ?? item.status,
-    workflowStatus: item.workflowStatus,
+    workflowStatus: WORKFLOW_STATUS_LABEL[item.workflowStatus],
   }))
 
   const totalBiaya = items.reduce((total, item) => total + item.biaya, 0)
   const totalNilaiTambahan = items.reduce((total, item) => total + Number(item.nilaiTambahan ?? 0), 0)
   const selesai = items.filter((item) => item.status === 'SELESAI').length
 
-  return dokumenBase(
+  const dokumen = dokumenBase(
     ctx,
     defOf('PEMELIHARAAN'),
     'Laporan Pemeliharaan, Perbaikan, dan Rehabilitasi Barang Milik Daerah',
-    [filterSkpdEntry(ctx), filterRentangEntry(ctx)],
+    [filterSkpdEntry(ctx), filterTahunKegiatan(ctx, 'Tahun Pelaksanaan'), filterRentangEntry(ctx)],
     [
       { label: 'Jumlah Pekerjaan', value: `${formatNumber(items.length)} pekerjaan` },
       { label: 'Total Biaya', value: formatRupiah(totalBiaya) },
@@ -1095,20 +1134,20 @@ function buildPemeliharaan(ctx: LaporanContext): LaporanDokumen {
       {
         title: 'Rekapitulasi Pemeliharaan BMD',
         columns: [
-          { key: 'no', label: 'No.', align: 'center', width: '4%' },
-          { key: 'nomor', label: 'Nomor', width: '11%' },
-          { key: 'kodeRegister', label: 'Kode Register', width: '13%' },
-          { key: 'namaAset', label: 'Nama Aset', width: '18%' },
-          { key: 'jenis', label: 'Jenis', align: 'center', width: '10%' },
-          { key: 'pelaksana', label: 'Pelaksana', width: '14%' },
-          { key: 'biaya', label: 'Biaya (Rp)', align: 'right', width: '12%', format: 'currency' },
-          { key: 'tanggalMulai', label: 'Tgl Mulai', align: 'center', width: '9%', format: 'date' },
-          { key: 'tanggalSelesai', label: 'Tgl Selesai', align: 'center', width: '9%', format: 'date' },
-          { key: 'kondisiSetelah', label: 'Kondisi Setelah', align: 'center', width: '10%' },
-          { key: 'nilaiTambahan', label: 'Nilai Tambahan', align: 'right', width: '11%', format: 'currency' },
-          { key: 'umurTambahan', label: 'Umur Tambahan', align: 'center', width: '9%', format: 'number' },
-          { key: 'status', label: 'Status', align: 'center', width: '8%' },
-          { key: 'workflowStatus', label: 'Status Alur Kerja', align: 'center', width: '11%' },
+          { key: 'no', label: 'No.', align: 'center', width: '3%' },
+          { key: 'nomor', label: 'Nomor', width: '8%' },
+          { key: 'kodeRegister', label: 'Kode Register', width: '9%' },
+          { key: 'namaAset', label: 'Nama Aset', width: '12%' },
+          { key: 'jenis', label: 'Jenis', align: 'center', width: '7%' },
+          { key: 'pelaksana', label: 'Pelaksana', width: '9%' },
+          { key: 'biaya', label: 'Biaya (Rp)', align: 'right', width: '9%', format: 'currency' },
+          { key: 'tanggalMulai', label: 'Tgl Mulai', align: 'center', width: '6%', format: 'date' },
+          { key: 'tanggalSelesai', label: 'Tgl Selesai', align: 'center', width: '6%', format: 'date' },
+          { key: 'kondisiSetelah', label: 'Kondisi Setelah', align: 'center', width: '7%' },
+          { key: 'nilaiTambahan', label: 'Nilai Tambahan (Rp)', align: 'right', width: '9%', format: 'currency' },
+          { key: 'umurTambahan', label: 'Umur +', align: 'center', width: '4%', format: 'number' },
+          { key: 'status', label: 'Status', align: 'center', width: '6%' },
+          { key: 'workflowStatus', label: 'Alur Kerja', align: 'center', width: '5%' },
         ],
         rows,
         totals: { no: '', nomor: 'JUMLAH', biaya: totalBiaya, nilaiTambahan: totalNilaiTambahan },
@@ -1117,18 +1156,21 @@ function buildPemeliharaan(ctx: LaporanContext): LaporanDokumen {
     ],
     items.length,
   )
+  return { ...dokumen, lanskap: true, periode: periodeKegiatan(ctx) }
 }
 
 export function buildLaporan(jenis: LaporanJenis, input: LaporanContext): LaporanDokumen {
   const { kib } = input.filter
-  const ctx = kib ? { ...input, assets: input.assets.filter((asset) => posAset(asset) === kib) } : input
+  // Barang yang sudah dihapus atau dimusnahkan tidak lagi ada di daftar barang.
+  const tercatat = input.assets.filter((asset) => asset.status !== 'DIHAPUSKAN' && asset.status !== 'DIMUSNAHKAN')
+  const ctx = { ...input, assets: kib ? tercatat.filter((asset) => posAset(asset) === kib) : tercatat }
   switch (jenis) {
     case 'PEMELIHARAAN':
       return buildPemeliharaan(ctx)
     case 'KIB':
       return buildKib(ctx)
     case 'MUTASI':
-      return buildMutasi(ctx)
+      return buildMutasi(ctx, input.assets)
     case 'KONDISI':
       return buildKondisi(ctx)
     case 'OPNAME':

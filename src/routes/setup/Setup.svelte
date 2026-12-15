@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CurrencyInput from '$lib/components/CurrencyInput.svelte'
   import { tick } from 'svelte'
   import { api } from '$lib/api'
   import { config } from '$lib/config'
@@ -6,7 +7,10 @@
   import { router } from '$lib/router.svelte'
   import { matriksBawaan, KIB_PEMELIHARAAN, galatMatriks } from '$lib/pemeliharaan'
   import { DEFAULT_KOMPTABILITAS_CONFIG } from '$lib/utils/komptabilitas'
-  import { KIB_REF, KOMPTABILITAS_LABEL, type KibCode, type SkpdCreate } from '$lib/types'
+  import {
+    KIB_REF, KODEFIKASI_LEVEL_LABEL, KODEFIKASI_LEVEL_ORDER, KOMPTABILITAS_LABEL,
+    type KibCode, type KodefikasiLevel, type SkpdCreate,
+  } from '$lib/types'
   import {
     akunKosong, alamatLengkap, galatDaftarAkun, galatPejabat, galatProfil, galatTahunAnggaran,
     namaPemerintah, pejabatKosong, profilKosong,
@@ -38,6 +42,7 @@
     ambangNilai: DEFAULT_KOMPTABILITAS_CONFIG.ambangNilai,
     aturan: { ...DEFAULT_KOMPTABILITAS_CONFIG.aturan },
     matriks: matriksBawaan(),
+    levelUmurEkonomis: 'RINCIAN_OBJEK' as KodefikasiLevel,
   })
 
   /** Draf tidak memuat password maupun kode aktivasi. */
@@ -163,6 +168,7 @@
         skpd: isi.skpd,
         tahunAnggaran: Number(isi.tahunAnggaran),
         komptabilitas: { ambangNilai: Number(isi.ambangNilai), aturan: isi.aturan, pemeliharaanMatriks: isi.matriks },
+        levelUmurEkonomis: isi.levelUmurEkonomis,
       })
       instansi.terapkan(status)
       try {
@@ -241,8 +247,7 @@
             </div>
             <div class="field">
               <label class="field__label" for="ambang">Ambang kapitalisasi (Rp) <span class="req">*</span></label>
-              <input id="ambang" class="input" type="number" min="0" bind:value={data.ambangNilai} />
-              <span class="field__hint">{formatRupiah(Number(data.ambangNilai) || 0)}</span>
+              <CurrencyInput id="ambang" showTerbilang={false} bind:value={data.ambangNilai} />
             </div>
           </div>
           <h3 class="section-title mt-24">Aturan intrakomptabel per golongan</h3>
@@ -259,6 +264,21 @@
               </div>
             {/each}
           </div>
+          <h3 class="section-title mt-24">Umur ekonomis</h3>
+          <div class="form-grid">
+            <div class="field">
+              <label class="field__label" for="level-umur">Level kodefikasi penentu umur ekonomis</label>
+              <select id="level-umur" class="select" bind:value={data.levelUmurEkonomis}>
+                {#each KODEFIKASI_LEVEL_ORDER as level (level)}
+                  <option value={level}>{KODEFIKASI_LEVEL_LABEL[level]}</option>
+                {/each}
+              </select>
+              <span class="field__hint">
+                Umur ditetapkan per kode pada level ini. Kode yang lebih rinci mengikuti induknya. Nilai umur diisi di Pengaturan
+                setelah aktivasi, dan level masih bisa diubah nanti.
+              </span>
+            </div>
+          </div>
           <h3 class="section-title mt-24">Matriks pemeliharaan</h3>
           <p class="text-sm text-muted mb-16">Nilai bawaan hanya contoh. Sesuaikan dengan kebijakan akuntansi daerah.</p>
           <MatriksPemeliharaan bind:matriks={data.matriks} />
@@ -274,6 +294,7 @@
             <dt>SKPD</dt><dd>{data.skpd.length} perangkat daerah</dd>
             <dt>Tahun anggaran</dt><dd>{data.tahunAnggaran}</dd>
             <dt>Ambang kapitalisasi</dt><dd>{formatRupiah(Number(data.ambangNilai) || 0)}</dd>
+            <dt>Level umur ekonomis</dt><dd>{KODEFIKASI_LEVEL_LABEL[data.levelUmurEkonomis]}</dd>
           </dl>
           <div class="setup__kertas mt-16"><KopSurat profil={data.instansi} /></div>
         {/if}

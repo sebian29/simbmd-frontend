@@ -9,8 +9,30 @@
   import Pagination from '$lib/components/Pagination.svelte'
   import StatusBadge from '$lib/components/StatusBadge.svelte'
   import Icon from '$lib/components/Icon.svelte'
+  import { auth } from '$lib/stores/auth.svelte'
+  import { toast } from '$lib/stores/toast.svelte'
+  import { bolehKelolaOpname, persenOpname, terikatSkpd } from '$lib/opname'
+  import KirDetail from './KirDetail.svelte'
+  import OpnameDetail from './OpnameDetail.svelte'
+  import OpnameBuat from './OpnameBuat.svelte'
 
   let tab = $state<'kir' | 'opname'>('kir')
+  let kirId = $state<string | null>(null)
+  let opnameId = $state<string | null>(null)
+  let buatOpen = $state(false)
+
+  const bisaBuat = $derived(bolehKelolaOpname(auth.user?.role))
+  const muatUlang = () => {
+    void roomPager.load({ q: qDebounced })
+    void opnamePager.load({ q: qDebounced })
+  }
+  const opnameDibuat = (sesi: { id: string }) => {
+    buatOpen = false
+    toast.success('Sesi opname dibuat.')
+    muatUlang()
+    tab = 'opname'
+    opnameId = sesi.id
+  }
 
   const roomPager = createPager<RoomInventory>((query) => api.inventory.rooms(query), { sort: 'terakhirOpname,desc' })
   const opnamePager = createPager<OpnameSession>((query) => api.inventory.opname(query), { sort: 'deadline,asc' })
@@ -21,12 +43,13 @@
 
   const roomColumns: Column[] = [
     { key: 'skpdNama', label: 'SKPD' },
-    { key: 'ruangan', label: 'Ruangan', sortable: true },
+    { key: 'ruangan', label: 'Lokasi dan Ruangan', sortable: true },
     { key: 'penanggungJawab', label: 'Penanggung Jawab' },
     { key: 'jumlahItem', label: 'Jumlah Item', align: 'right', sortable: true },
     { key: 'nilai', label: 'Nilai Aset', align: 'right', sortable: true },
     { key: 'terakhirOpname', label: 'Opname Terakhir' },
     { key: 'status', label: 'Status' },
+    { key: 'aksi', label: '', align: 'right' },
   ]
 
   const opnameColumns: Column[] = [
@@ -36,6 +59,7 @@
     { key: 'selisihNilai', label: 'Selisih Nilai', align: 'right' },
     { key: 'deadline', label: 'Tenggat' },
     { key: 'status', label: 'Status' },
+    { key: 'aksi', label: '', align: 'right' },
   ]
 
   $effect(() => {
@@ -54,13 +78,12 @@
   const totalRuangan = $derived(roomPager.total)
   const totalItem = $derived(roomPager.items.reduce((sum, item) => sum + item.jumlahItem, 0))
   const nilaiRuangan = $derived(roomPager.items.reduce((sum, item) => sum + item.nilai, 0))
+  const sesiBerjalan = $derived(opnamePager.items.filter((item) => item.status === 'BERJALAN'))
   const progresOpname = $derived(
-    opnamePager.items.length
-      ? Math.round(
-          (opnamePager.items.reduce((sum, item) => sum + item.sudahDicek, 0) /
-            Math.max(1, opnamePager.items.reduce((sum, item) => sum + item.totalAset, 0))) * 100,
-        )
-      : 0,
+    persenOpname({
+      sudahDicek: sesiBerjalan.reduce((sum, item) => sum + item.sudahDicek, 0),
+      totalAset: sesiBerjalan.reduce((sum, item) => sum + item.totalAset, 0),
+    }),
   )
 </script>
 
@@ -70,11 +93,21 @@
   icon="archive"
   breadcrumbs={[{ label: 'Beranda', href: '#/' }, { label: 'Penatausahaan' }]}
 >
-  <button class="btn btn--sm" onclick={() => { void roomPager.load({}); void opnamePager.load({}) }}>
+  <button class="btn btn--sm" onclick={muatUlang}>
     <Icon name="refresh" size={15} /> Muat ulang
   </button>
+  {#if bisaBuat}
+    <button class="btn btn--sm btn--primary" onclick={() => (buatOpen = true)}>
+      <Icon name="plus" size={15} /> Buat sesi opname
+    </button>
+  {/if}
 </PageHeader>
 
+{#if kirId}
+  <KirDetail id={kirId} onback={() => (kirId = null)} />
+{:else if opnameId}
+  <OpnameDetail id={opnameId} onback={() => (opnameId = null)} onberubah={muatUlang} />
+{:else}
 <div class="stat-grid mb-16">
   <div class="stat">
     <div class="stat__top">
@@ -104,7 +137,7 @@
       </div>
       <div class="stat__icon stat__icon--success"><Icon name="checkCircle" /></div>
     </div>
-    <div class="stat__meta">Semester II 2026</div>
+    <div class="stat__meta">{sesiBerjalan.length} sesi berjalan</div>
   </div>
   <div class="stat">
     <div class="stat__top">
@@ -114,7 +147,7 @@
       </div>
       <div class="stat__icon stat__icon--warning"><Icon name="clock" /></div>
     </div>
-    <div class="stat__meta">Berjalan &amp; selesai</div>
+    <div class="stat__meta">{opnamePager.items.filter((i) => i.status === 'SELESAI').length} selesai pada halaman ini</div>
   </div>
 </div>
 
@@ -157,12 +190,13 @@
       {#snippet row(item: RoomInventory)}
         <tr>
           <td><div class="truncate" style="max-width:210px">{item.skpdNama}</div></td>
-          <td class="primary">{item.ruangan}</td>
+          <td><div class="primary">{item.ruangan}</div><div class="text-xs text-muted">{item.lokasiNama}</div></td>
           <td><div class="truncate" style="max-width:180px">{item.penanggungJawab}</div></td>
           <td class="text-right">{formatNumber(item.jumlahItem)}</td>
           <td class="text-right nowrap">{formatRupiah(item.nilai)}</td>
-          <td class="text-sm nowrap">{formatRelative(item.terakhirOpname)}</td>
+          <td class="text-sm nowrap">{item.terakhirOpname ? formatRelative(item.terakhirOpname) : 'Belum pernah'}</td>
           <td><StatusBadge status={item.status} size="sm" /></td>
+          <td class="text-right"><button class="btn btn--sm" onclick={() => (kirId = item.id)}>Buka KIR</button></td>
         </tr>
       {/snippet}
     </DataTable>
@@ -176,13 +210,13 @@
       sort={opnamePager.sort}
       onsort={(key) => opnamePager.toggleSort(key)}
       emptyTitle="Belum ada sesi opname"
-      emptyDescription="Sesi opname fisik dibuat per periode dan SKPD."
+      emptyDescription="Sesi opname fisik dibuat per periode dan SKPD, lalu barangnya diperiksa satu per satu."
     >
       {#snippet row(item: OpnameSession)}
         {@const pct = Math.round((item.sudahDicek / Math.max(1, item.totalAset)) * 100)}
         <tr>
           <td><div class="truncate" style="max-width:210px">{item.skpdNama}</div></td>
-          <td class="text-sm">{item.periode}</td>
+          <td class="text-sm">{item.periode}<div class="text-xs text-muted">{item.ruangan ?? 'Seluruh SKPD'}</div></td>
           <td>
             <div class="row gap-8">
               <div class="progress progress--sm grow" style="min-width:80px">
@@ -203,12 +237,19 @@
           </td>
           <td class="text-sm nowrap">{formatDate(item.deadline)}</td>
           <td><StatusBadge status={item.status} size="sm" /></td>
+          <td class="text-right">
+            <button class="btn btn--sm" onclick={() => (opnameId = item.id)}>
+              {item.status === 'BERJALAN' && bisaBuat && !terikatSkpd(auth.user?.role) ? 'Periksa' : 'Buka'}
+            </button>
+          </td>
         </tr>
       {/snippet}
     </DataTable>
     <Pagination page={opnamePager.page} size={opnamePager.size} total={opnamePager.total} onchange={(p) => opnamePager.setPage(p)} onsize={(s) => opnamePager.setSize(s)} />
   {/if}
 </div>
+
+{/if}
 
 <div class="permendagri-note mt-16">
   <Icon name="shield" size={16} />
@@ -217,3 +258,5 @@
     menyelenggarakan Kartu Inventaris Barang/Ruangan dan melakukan opname fisik minimal sekali setahun.
   </span>
 </div>
+
+<OpnameBuat open={buatOpen} onclose={() => (buatOpen = false)} ondibuat={opnameDibuat} />

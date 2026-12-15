@@ -1,3 +1,5 @@
+import { JENIS_RKBMD_LABEL, rincianRkbmd } from './rkbmd.ts'
+import type { RkbmdItem, RkbmdJenis } from './types.ts'
 import type { IconName } from '$lib/components/icons'
 import type {
   UserRole,
@@ -97,12 +99,10 @@ export interface WorkflowSource extends WorkflowFields {
   kodeRegister?: string
   alasan?: string
   catatan?: string
-  prioritas?: string
   tahunAnggaran?: number
   sumberDana?: string
   jumlah?: number
   satuan?: string
-  estimasiBiaya?: number
   nilaiKontrak?: number
   nilai?: number
   biaya?: number
@@ -349,7 +349,7 @@ function judulOf(module: WorkflowModule, item: WorkflowSource): string {
 function nilaiOf(module: WorkflowModule, item: WorkflowSource): number | undefined {
   switch (module) {
     case 'RKBMD':
-      return item.estimasiBiaya
+      return undefined
     case 'PENGADAAN':
       return item.nilaiKontrak
     case 'PEMANFAATAN':
@@ -370,12 +370,9 @@ function detailOf(module: WorkflowModule, item: WorkflowSource): { label: string
   push('Unit / SKPD', item.skpdNama)
   switch (module) {
     case 'RKBMD':
-      push('Jenis kebutuhan', item.jenis)
-      push('Jumlah', item.jumlah !== undefined ? `${formatNumber(item.jumlah)} ${item.satuan ?? ''}`.trim() : undefined)
-      push('Estimasi biaya', item.estimasiBiaya !== undefined ? formatRupiah(item.estimasiBiaya) : undefined)
-      push('Prioritas', item.prioritas)
-      push('Sumber dana', item.sumberDana)
+      push('Jenis rencana', JENIS_RKBMD_LABEL[item.jenis as RkbmdJenis])
       push('Tahun anggaran', item.tahunAnggaran ? String(item.tahunAnggaran) : undefined)
+      for (const [label, value] of rincianRkbmd(item as Partial<RkbmdItem>)) push(label, value)
       break
     case 'PENGADAAN':
       push('Metode', item.metode)

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte'
+  import { formatNumber } from '$lib/utils/format'
 
   let {
     page = 0,
@@ -41,7 +42,7 @@
 
 <div class="pagination">
   <div class="row gap-12">
-    <span>Menampilkan <strong>{from}–{to}</strong> dari <strong>{total}</strong> data</span>
+    <span>Menampilkan <strong>{formatNumber(from)}–{formatNumber(to)}</strong> dari <strong>{formatNumber(total)}</strong> data</span>
     {#if onsize}
       <label class="row gap-4 text-sm">
         <span class="hide-sm">Baris</span>

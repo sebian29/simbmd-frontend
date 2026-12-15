@@ -1,4 +1,5 @@
 /** Mock setup awal. Server asli wajib membuat kode aktivasi sekali pakai dan mengunci endpoint setelah selesai. */
+import { bulatSen } from '$lib/utils/format'
 import { config } from '$lib/config'
 import { ApiError } from '$lib/api/errors'
 import { KIB_PEMELIHARAAN, galatMatriks } from '$lib/pemeliharaan'
@@ -13,15 +14,22 @@ import {
   type SetupStatus,
 } from '$lib/setup'
 import type { SetupRequest } from '$lib/api'
-import type { UserRole } from '$lib/types'
+import { KODEFIKASI_LEVEL_ORDER, type UserRole } from '$lib/types'
 import {
   assets, disposals, fundingSources, komptabilitasConfig, locations, maintenances, mutations,
-  opnameSessions, procurements, rkbmds, roomInventories, skpdList, userPasswords, users, utilizations,
+  procurements, rkbmds, skpdList, userPasswords, users, utilizations,
 } from './db'
+import { unitOrganisasi } from './db'
+import { kosongkanRegister, wilayah } from './register'
 import { galatImpor } from '$lib/impor'
-import { tambahSkpd } from './impor'
+import { levelDariKode, rapikanKodeUnit } from '$lib/organisasi'
+import { tambahSkpd } from './organisasi'
 import { cabutSesi } from './sesi'
+import { hapusTampilanLogin, simpanTampilanLogin, tampilanLogin } from './tampilan-login'
 import { canResetPassword } from '$lib/user-management-permissions'
+import { aturanUmur } from './umur-ekonomis'
+import { sesiOpname } from './opname'
+import { daftarMutasi } from './mutasi'
 
 export const KODE_AKTIVASI_MOCK = 'SIMBMD-AKTIVASI'
 
@@ -30,6 +38,8 @@ const demo: PengaturanInstansi = {
     tingkat: 'KABUPATEN',
     namaDaerah: 'Sejahtera',
     provinsi: 'Jawa Barat',
+    kodeProvinsi: '32',
+    kodeKabKota: '99',
     ibuKota: 'Sejahtera',
     alamat: 'Jalan Merdeka Nomor 10, Kecamatan Kota',
     kodePos: '40115',
@@ -46,6 +56,10 @@ const demo: PengaturanInstansi = {
   },
   tahunAnggaran: config.tahunAnggaran,
 }
+
+/** Register yang dibuat sesudah ini memakai kode wilayah dari profil instansi. */
+const pakaiWilayah = ({ tingkat, kodeProvinsi, kodeKabKota }: PengaturanInstansi['instansi']) =>
+  Object.assign(wilayah, { tingkat, kodeProvinsi, kodeKabKota })
 
 let pengaturan: PengaturanInstansi | null = config.mockSetup ? null : demo
 
@@ -77,14 +91,19 @@ export function mockResetPassword(id: string, pelaku: { id: string; role: UserRo
   return { passwordSementara }
 }
 
-// Instalasi baru dimulai tanpa akun maupun data contoh; kodefikasi barang tetap tersedia.
-if (config.mockSetup) {
+/** Menghapus semua akun dan data; kodefikasi barang sebagai rujukan peraturan tetap ada. */
+function kosongkanData(): void {
   for (const daftar of [
-    users, skpdList, locations, fundingSources, assets, mutations, rkbmds, procurements,
-    utilizations, maintenances, disposals, roomInventories, opnameSessions,
+    users, skpdList, unitOrganisasi, locations, fundingSources, assets, mutations, rkbmds, procurements,
+    utilizations, maintenances, disposals, sesiOpname, daftarMutasi,
   ] as unknown[][]) daftar.splice(0)
   for (const username of Object.keys(userPasswords)) delete userPasswords[username]
+  harusGanti.clear()
+  kosongkanRegister()
 }
+
+// Instalasi baru dimulai tanpa akun maupun data contoh.
+if (config.mockSetup) kosongkanData()
 
 const status = (): SetupStatus => ({
   selesai: pengaturan !== null,
@@ -137,17 +156,24 @@ export function mockSetupRequest(method: string, path: string, payload: Record<s
     periksaPengaturan(input)
     const barisSkpd = (input.skpd ?? []).map((s) => ({ ...s }) as Record<string, string>)
     periksa(galatImpor('skpd', barisSkpd))
+    if (barisSkpd.some((b) => levelDariKode(rapikanKodeUnit(b.kode)) !== 'PENGGUNA')) {
+      throw tolak(400, 'Data belum valid', 'Setup awal hanya menerima kode SKPD 6 digit.')
+    }
     const k = input.komptabilitas
     if (!(k?.ambangNilai >= 0)) throw tolak(400, 'Ambang nilai tidak valid')
     for (const kib of KIB_PEMELIHARAAN) {
       const galat = galatMatriks(k.pemeliharaanMatriks[kib])
       if (galat) throw tolak(400, `Matriks pemeliharaan KIB ${kib}: ${galat}`)
     }
+    if (!KODEFIKASI_LEVEL_ORDER.includes(input.levelUmurEkonomis)) throw tolak(400, 'Level umur ekonomis tidak valid')
 
     // Semua validasi lolos sebelum ada yang diubah.
-    komptabilitasConfig.ambangNilai = Math.round(k.ambangNilai)
+    komptabilitasConfig.ambangNilai = bulatSen(k.ambangNilai)
     komptabilitasConfig.aturan = { ...k.aturan }
     komptabilitasConfig.pemeliharaanMatriks = structuredClone(k.pemeliharaanMatriks)
+    // Instalasi baru belum punya aset, jadi belum ada yang perlu dihitung ulang.
+    aturanUmur.level = input.levelUmurEkonomis
+    aturanUmur.nilai = {}
     buatAkun(input.superAdmin, 'SUPER_ADMIN')
     if (input.adminBmd) {
       // Password-nya dipilih orang lain, jadi pemilik akun wajib menggantinya.
@@ -156,7 +182,25 @@ export function mockSetupRequest(method: string, path: string, payload: Record<s
     }
     input.skpd.forEach(tambahSkpd)
     pengaturan = structuredClone({ instansi: input.instansi, pejabat: input.pejabat, tahunAnggaran: input.tahunAnggaran })
+    pakaiWilayah(input.instansi)
     return status()
+  }
+
+  if (path === '/settings/kosongkan-data' && method === 'POST') {
+    if (role !== 'SUPER_ADMIN') throw tolak(403, 'Tidak berwenang', 'Hanya Super Admin yang dapat mengosongkan database.')
+    if (payload.konfirmasi !== true) throw tolak(400, 'Konfirmasi wajib disertakan')
+    kosongkanData()
+    hapusTampilanLogin()
+    pengaturan = null
+    return undefined
+  }
+
+  if (path === '/settings/login') {
+    if (method === 'GET') return tampilanLogin()
+    if (role !== 'SUPER_ADMIN' && role !== 'ADMIN_BMD') {
+      throw tolak(403, 'Tidak berwenang', 'Hanya Super Admin dan Admin BMD yang dapat mengubah halaman login.')
+    }
+    return simpanTampilanLogin(payload)
   }
 
   if (path === '/settings/instansi') {
@@ -168,6 +212,7 @@ export function mockSetupRequest(method: string, path: string, payload: Record<s
     const input = payload as unknown as PengaturanInstansi
     periksaPengaturan(input)
     pengaturan = structuredClone({ instansi: input.instansi, pejabat: input.pejabat, tahunAnggaran: input.tahunAnggaran })
+    pakaiWilayah(input.instansi)
     return structuredClone(pengaturan)
   }
 

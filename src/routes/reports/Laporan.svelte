@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import { api } from '$lib/api'
   import type { PejabatDaerah } from '$lib/setup'
   import { toast } from '$lib/stores/toast.svelte'
@@ -18,6 +18,7 @@
   import {
     LAPORAN_DEFS,
     buildLaporan,
+    type LaporanDokumen,
     type LaporanFilter,
     type LaporanJenis,
   } from '$lib/utils/laporan'
@@ -50,10 +51,13 @@
   let tahun = $state('')
   let tahunDari = $state('')
   let tahunSampai = $state('')
+  let tahunPelaporan = $state(String(config.tahunAnggaran))
   let dari = $state('')
   let sampai = $state('')
   let skpdList = $state<Skpd[]>([])
-  let data = $state<LaporanData>(KOSONG)
+  // $state.raw: proxy mendalam terlalu mahal untuk ribuan baris yang hanya dibaca.
+  let data = $state.raw<LaporanData>(KOSONG)
+  let dokumenServer = $state.raw<LaporanDokumen>()
   let generatedAt = $state(new Date())
   let pejabat = $state<PejabatDaerah>()
   let loading = $state(true)
@@ -70,12 +74,13 @@
     tahun: tahun || undefined,
     tahunDari: tahunDari || undefined,
     tahunSampai: tahunSampai || undefined,
+    tahunPelaporan: jenis === 'PENYUSUTAN' ? tahunPelaporan : undefined,
     dari: dari || undefined,
     sampai: sampai || undefined,
   })
 
-  const filterKey = $derived(
-    `${skpdId}|${kib}|${tahun}|${tahunDari}|${tahunSampai}|${dari}|${sampai}`
+  const kunciMuat = $derived(
+    `${jenis}|${skpdId}|${kib}|${tahun}|${tahunDari}|${tahunSampai}|${jenis === 'PENYUSUTAN' ? tahunPelaporan : ''}|${dari}|${sampai}`,
   )
 
   const showKib = $derived(jenis !== 'OPNAME' && jenis !== 'PEMANFAATAN_PENGHAPUSAN' && jenis !== 'PEMELIHARAAN')
@@ -83,6 +88,12 @@
     jenis === 'MUTASI' || jenis === 'PEMANFAATAN_PENGHAPUSAN' || jenis === 'PENYUSUTAN' || jenis === 'PEMELIHARAAN',
   )
   const showTahunSingle = $derived(jenis !== 'PENYUSUTAN')
+  const labelTahun = $derived(
+    jenis === 'OPNAME' ? 'Tahun Opname'
+      : jenis === 'PEMANFAATAN_PENGHAPUSAN' ? 'Tahun Perjanjian / Usulan'
+      : jenis === 'PEMELIHARAAN' ? 'Tahun Pelaksanaan'
+      : 'Tahun Perolehan',
+  )
   const activeFilterCount = $derived(
     [skpdId, kib, tahun, tahunDari, tahunSampai, dari, sampai].filter(Boolean).length,
   )
@@ -90,19 +101,30 @@
   const def = $derived(LAPORAN_DEFS.find((item) => item.jenis === jenis) ?? LAPORAN_DEFS[0])
 
   const dokumen = $derived(
-    buildLaporan(jenis, {
-      assets: data.assets,
-      mutations: data.mutations,
-      opname: data.opname,
-      utilizations: data.utilizations,
-      disposals: data.disposals,
-      maintenance: data.maintenance,
-      skpdList,
-      pejabat,
-      filter,
-      generatedAt,
-    }),
+    dokumenServer?.jenis === jenis
+      ? dokumenServer
+      : buildLaporan(jenis, { ...data, skpdList, pejabat, filter, generatedAt }),
   )
+  const belumAdaDokumen = $derived(
+    config.useMock ? dokumenServer?.jenis !== jenis : data.assets.length === 0 && data.opname.length === 0,
+  )
+
+  /** Hanya untuk mode backend: gabungkan seluruh halaman, paling banyak 100 halaman. */
+  async function fetchAll<T>(fetcher: (page: number, size: number) => Promise<Page<T>>, size: number): Promise<T[]> {
+    const first = await fetcher(0, size)
+    const items = [...first.content]
+    let page = 1
+    if (first.page.totalElements > size * 100) {
+      toast.error(`Data terlalu besar. Hanya ${formatNumber(size * 100)} dari ${formatNumber(first.page.totalElements)} baris yang dimuat.`)
+    }
+    while (items.length < first.page.totalElements && page < 100) {
+      const next = await fetcher(page, size)
+      if (next.content.length === 0) break
+      items.push(...next.content)
+      page += 1
+    }
+    return items
+  }
 
   const load = async () => {
     const seq = ++requestSeq
@@ -110,22 +132,13 @@
     loading = true
     error = ''
     try {
-      const fetchAll = async <T>(
-        fetcher: (page: number, size: number) => Promise<Page<T>>,
-        size: number,
-      ): Promise<T[]> => {
-        const first = await fetcher(0, size)
-        const items = [...first.content]
-        let page = 1
-        while (items.length < first.page.totalElements && page < 100) {
-          const next = await fetcher(page, size)
-          if (next.content.length === 0) break
-          items.push(...next.content)
-          page += 1
-        }
-        return items
+      if (config.useMock) {
+        const hasil = await api.reports.dokumen({ jenis, ...snapshot })
+        if (seq !== requestSeq) return
+        dokumenServer = hasil
+        generatedAt = new Date()
+        return
       }
-
       const [assets, mutations, opname, utilizations, disposals, maintenance] = await Promise.all([
         fetchAll(
           (page, size) =>
@@ -162,8 +175,8 @@
   }
 
   $effect(() => {
-    void filterKey
-    void load()
+    void kunciMuat
+    untrack(() => void load())
   })
 
   onMount(async () => {
@@ -200,9 +213,43 @@
     tahun = ''
     tahunDari = ''
     tahunSampai = ''
+    tahunPelaporan = String(config.tahunAnggaran)
     dari = ''
     sampai = ''
   }
+
+  const PDF_SERVER = {
+    KIB: { nama: 'assets', berkas: 'daftar-barang', label: 'Unduh daftar barang' },
+    MUTASI: { nama: 'mutations', berkas: 'mutasi', label: 'Unduh daftar mutasi' },
+    PENYUSUTAN: { nama: 'depreciation', berkas: 'penyusutan', label: 'Unduh daftar penyusutan' },
+  } as const
+
+  const unduhan = $derived(
+    config.useMock ? undefined : PDF_SERVER[jenis as keyof typeof PDF_SERVER],
+  )
+  let mengunduh = $state(false)
+
+  const unduhPdf = async () => {
+    if (!unduhan || mengunduh) return
+    mengunduh = true
+    try {
+      const blob = await api.reports.pdf(unduhan.nama, { ...filter })
+      const url = URL.createObjectURL(blob)
+      const tautan = document.createElement('a')
+      tautan.href = url
+      tautan.download = `${unduhan.berkas}-${new Date().toLocaleDateString('en-CA')}.pdf`
+      tautan.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (err) {
+      toast.error((err as { messageForUser?: string }).messageForUser ?? 'Gagal mengunduh PDF.')
+    } finally {
+      mengunduh = false
+    }
+  }
+
+  let lebarWadah = $state(0)
+  /** Kertas diperkecil agar pas di layar, tetapi tidak sampai teksnya tak terbaca. */
+  const skala = $derived(lebarWadah ? Math.max(0.7, Math.min(1, (lebarWadah - 36) / (dokumen.lanskap ? 1040 : 720))) : 1)
 
   const cetak = () => {
     if (loading || error) return
@@ -220,42 +267,42 @@
     { label: 'Laporan BMD' },
   ]}
 >
-  <button class="btn btn--primary btn--sm" onclick={cetak} disabled={loading || Boolean(error)}>
+  {#if unduhan}
+    <button class="btn btn--sm" onclick={unduhPdf} disabled={mengunduh} aria-busy={mengunduh}>
+      <Icon name={mengunduh ? 'loader' : 'download'} size={15} />
+      {mengunduh ? 'Mengunduh…' : `${unduhan.label} (PDF)`}
+    </button>
+  {/if}
+  <button class="btn btn--primary btn--sm" onclick={cetak} disabled={loading || Boolean(error) || belumAdaDokumen && config.useMock}>
     <Icon name="printer" size={15} /> Cetak PDF
   </button>
 </PageHeader>
 
-<div class="laporan-picker" role="tablist" aria-label="Jenis laporan">
-  {#each LAPORAN_DEFS as item (item.jenis)}
-    <button
-      type="button"
-      class="laporan-pick"
-      class:is-active={jenis === item.jenis}
-      role="tab"
-      aria-selected={jenis === item.jenis}
-      onclick={() => pilihLaporan(item.jenis)}
-    >
-      <span class="laporan-pick__icon"><Icon name={item.ikon} size={18} /></span>
-      <span class="laporan-pick__body">
-        <span class="laporan-pick__title">{item.judul}</span>
-        <span class="laporan-pick__desc">{item.ringkas}</span>
-      </span>
-      {#if jenis === item.jenis}
-        <span class="laporan-pick__check"><Icon name="checkCircle" size={16} /></span>
-      {/if}
-    </button>
-  {/each}
-</div>
-
 <div class="card laporan-controls">
-  <div class="card__body" style="padding:14px 16px">
-    <div class="filter-grid filter-grid--laporan">
-      <div class="field">
+  <div class="jenis" role="group" aria-label="Jenis laporan">
+    {#each LAPORAN_DEFS as item (item.jenis)}
+      <button type="button" class="jenis__pilih" class:is-active={jenis === item.jenis} aria-pressed={jenis === item.jenis} onclick={() => pilihLaporan(item.jenis)}>
+        <Icon name={item.ikon} size={15} /> {item.judul}
+      </button>
+    {/each}
+  </div>
+  <div class="jenis-ringkas">
+    <label class="field__label" for="lap-jenis">Jenis laporan</label>
+    <select id="lap-jenis" class="select" value={jenis} onchange={(e) => pilihLaporan(e.currentTarget.value as LaporanJenis)}>
+      {#each LAPORAN_DEFS as item (item.jenis)}
+        <option value={item.jenis}>{item.judul}</option>
+      {/each}
+    </select>
+  </div>
+  <p class="keterangan">{def.ringkas}</p>
+  <div class="saringan">
+
+      <div class="field saringan__skpd">
         <label class="field__label" for="lap-skpd">Pengguna Barang (SKPD)</label>
         <select id="lap-skpd" class="select" bind:value={skpdId}>
           <option value="">Seluruh SKPD</option>
           {#each skpdList as skpd (skpd.id)}
-            <option value={skpd.id}>{skpd.singkatan} - {skpd.nama}</option>
+            <option value={skpd.id}>{skpd.kode} - {skpd.nama}</option>
           {/each}
         </select>
       </div>
@@ -276,7 +323,7 @@
 
       {#if showTahunSingle}
         <div class="field">
-          <label class="field__label" for="lap-tahun">Tahun Perolehan</label>
+          <label class="field__label" for="lap-tahun">{labelTahun}</label>
           <select id="lap-tahun" class="select" bind:value={tahun}>
             <option value="">Semua tahun</option>
             {#each tahunOptions as option (option)}
@@ -287,6 +334,14 @@
       {/if}
 
       {#if jenis === 'PENYUSUTAN'}
+        <div class="field">
+          <label class="field__label" for="lap-tahun-pelaporan">Tahun Pelaporan</label>
+          <select id="lap-tahun-pelaporan" class="select" bind:value={tahunPelaporan}>
+            {#each tahunOptions as option (option)}
+              <option value={String(option)}>{option}</option>
+            {/each}
+          </select>
+        </div>
         <div class="field">
           <label class="field__label" for="lap-tahun-dari">Tahun Dari</label>
           <select id="lap-tahun-dari" class="select" bind:value={tahunDari}>
@@ -321,7 +376,6 @@
       <button class="btn btn--ghost" onclick={resetFilter} disabled={activeFilterCount === 0}>
         <Icon name="refresh" size={15} /> Reset
       </button>
-    </div>
   </div>
 </div>
 
@@ -348,19 +402,19 @@
       {#if loading}
         <span class="text-xs text-muted">Memuat data…</span>
       {/if}
-      <span class="badge badge--sm">A4 Portrait</span>
+      <span class="badge badge--sm">{dokumen.lanskap ? 'A4 Landscape' : 'A4 Portrait'}</span>
       <span class="badge badge--sm">Permendagri 47/2021</span>
     </div>
   </div>
 
-  {#if loading && data.assets.length === 0 && data.opname.length === 0}
+  {#if loading && belumAdaDokumen}
     <div class="laporan-loading">
       <Icon name="loader" size={20} />
       <span>Menyiapkan dokumen laporan…</span>
     </div>
   {:else}
-    <div class="laporan-preview__scroll">
-      <div class="laporan-preview__paper">
+    <div class="laporan-preview__scroll" bind:clientWidth={lebarWadah}>
+      <div class="laporan-preview__paper" class:is-lanskap={dokumen.lanskap} style:zoom={skala}>
         <LaporanBmdDocument {dokumen} printDate={generatedAt} />
       </div>
     </div>
@@ -372,74 +426,22 @@
 </div>
 
 <style>
-  .laporan-picker {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-    margin-bottom: 16px;
+  .laporan-controls { margin-bottom: 16px; }
+  .jenis { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 16px 0; }
+  .jenis__pilih {
+    display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 0 12px;
+    border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface);
+    color: var(--text); font-size: 12.5px; font-weight: 550; cursor: pointer;
   }
-
-  .laporan-pick {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    text-align: left;
-    padding: 12px 13px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    color: var(--text);
-    cursor: pointer;
-    transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
-  }
-
-  .laporan-pick:hover {
-    border-color: var(--brand);
-    background: var(--surface-2);
-  }
-
-  .laporan-pick.is-active {
-    border-color: var(--brand);
-    box-shadow: var(--ring);
-    background: var(--brand-soft);
-  }
-
-  .laporan-pick__icon {
-    flex: none;
-    width: 30px;
-    height: 30px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 8px;
-    background: var(--surface-3);
-    color: var(--brand);
-  }
-
-  .laporan-pick__body {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .laporan-pick__title {
-    font-size: 12.5px;
-    font-weight: 700;
-  }
-
-  .laporan-pick__desc {
-    font-size: 11px;
-    color: var(--muted);
-    line-height: 1.35;
-  }
-
-  .laporan-pick__check {
-    flex: none;
-    color: var(--brand);
-    margin-top: 1px;
-  }
+  .jenis__pilih:hover { border-color: var(--brand); }
+  .jenis__pilih:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  .jenis__pilih.is-active { border-color: var(--brand); background: var(--brand-soft); color: var(--brand); font-weight: 700; }
+  .jenis-ringkas { display: none; padding: 12px 16px 0; }
+  .keterangan { margin: 0; padding: 10px 16px; font-size: 12.5px; color: var(--muted); border-bottom: 1px solid var(--border); }
+  .saringan { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 14px 16px; }
+  .saringan > :global(.field) { flex: 1 1 180px; max-width: 260px; }
+  .saringan > :global(.saringan__skpd) { flex: 2 1 280px; max-width: 420px; }
+  .saringan > :global(.btn) { min-height: 40px; }
 
   .laporan-preview {
     background: var(--surface);
@@ -472,6 +474,10 @@
     min-width: 720px;
   }
 
+  .laporan-preview__paper.is-lanskap {
+    min-width: 1040px;
+  }
+
   .laporan-loading {
     display: flex;
     align-items: center;
@@ -494,24 +500,14 @@
     display: none;
   }
 
-  @media (max-width: 1100px) {
-    .laporan-picker {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-
   @media (max-width: 680px) {
-    .laporan-picker {
-      grid-template-columns: 1fr;
-    }
-
-    .laporan-preview__paper {
-      min-width: 640px;
-    }
+    .jenis { display: none; }
+    .jenis-ringkas { display: flex; flex-direction: column; gap: 6px; }
+    .saringan > :global(.field) { flex-basis: 100%; max-width: none; }
+    .laporan-preview__paper { min-width: 640px; }
   }
 
   @media print {
-    .laporan-picker,
     .laporan-controls,
     .laporan-preview {
       display: none !important;

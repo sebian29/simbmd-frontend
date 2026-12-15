@@ -3,8 +3,18 @@
 const idr = new Intl.NumberFormat('id-ID', {
   style: 'currency',
   currency: 'IDR',
-  maximumFractionDigits: 0,
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
 })
+
+const duaDesimal = { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+const uang = new Intl.NumberFormat('id-ID', duaDesimal)
+
+/** Nominal tanpa "Rp", untuk kolom tabel yang judulnya sudah menyebut rupiah. */
+export const formatNominal = (value: number | null | undefined): string => uang.format(Number(value ?? 0))
+
+/** Nominal disimpan sampai sen. */
+export const bulatSen = (value: number): number => Math.round(value * 100) / 100
 
 const num = new Intl.NumberFormat('id-ID')
 
@@ -15,11 +25,11 @@ export const formatRupiah = (value: number | null | undefined): string =>
 export const formatRupiahCompact = (value: number | null | undefined): string => {
   const n = Number(value ?? 0)
   const abs = Math.abs(n)
-  if (abs >= 1e12) return `Rp ${(n / 1e12).toLocaleString('id-ID', { maximumFractionDigits: 2 })} T`
-  if (abs >= 1e9) return `Rp ${(n / 1e9).toLocaleString('id-ID', { maximumFractionDigits: 1 })} M`
-  if (abs >= 1e6) return `Rp ${(n / 1e6).toLocaleString('id-ID', { maximumFractionDigits: 1 })} jt`
-  if (abs >= 1e3) return `Rp ${(n / 1e3).toLocaleString('id-ID', { maximumFractionDigits: 0 })} rb`
-  return `Rp ${num.format(n)}`
+  if (abs >= 1e12) return `Rp ${uang.format(n / 1e12)} T`
+  if (abs >= 1e9) return `Rp ${uang.format(n / 1e9)} M`
+  if (abs >= 1e6) return `Rp ${uang.format(n / 1e6)} jt`
+  if (abs >= 1e3) return `Rp ${uang.format(n / 1e3)} rb`
+  return `Rp ${uang.format(n)}`
 }
 
 export const formatNumber = (value: number | null | undefined): string =>
@@ -30,8 +40,10 @@ export const formatPercent = (value: number | null | undefined, digits = 0): str
 
 /** Konversi nominal angka ke kalimat terbilang bahasa Indonesia. */
 export const terbilang = (value: number | null | undefined): string => {
-  const n = Math.floor(Math.abs(Number(value ?? 0)))
-  if (n === 0) return 'Nol rupiah'
+  const totalSen = Math.round(Math.abs(Number(value ?? 0)) * 100)
+  const n = Math.floor(totalSen / 100)
+  const sen = totalSen % 100
+  if (totalSen === 0) return 'Nol rupiah'
 
   const satuan = ['', 'satu', 'dua', 'tiga', 'empat', 'lima', 'enam', 'tujuh', 'delapan', 'sembilan', 'sepuluh', 'sebelas']
 
@@ -48,8 +60,9 @@ export const terbilang = (value: number | null | undefined): string => {
     return `${kata(Math.floor(x / 1000000000000))} triliun ${kata(x % 1000000000000)}`.trim()
   }
 
-  const hasil = kata(n).replace(/\s+/g, ' ').trim()
-  return `${hasil.charAt(0).toUpperCase() + hasil.slice(1)} rupiah`
+  const rupiah = `${n ? kata(n) : 'nol'} rupiah`
+  const hasil = (sen ? `${rupiah} ${kata(sen)} sen` : rupiah).replace(/\s+/g, ' ').trim()
+  return hasil.charAt(0).toUpperCase() + hasil.slice(1)
 }
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des']
@@ -140,7 +153,8 @@ export const downloadCsv = (
   rows: (string | number | null | undefined)[][],
 ): void => {
   const escape = (v: string | number | null | undefined) => {
-    const s = String(v ?? '')
+    // Excel berlokal Indonesia membaca koma sebagai pemisah desimal.
+    const s = typeof v === 'number' && !Number.isInteger(v) ? v.toFixed(2).replace('.', ',') : String(v ?? '')
     return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
   }
   const csv = [headers, ...rows].map((row) => row.map(escape).join(';')).join('\r\n')

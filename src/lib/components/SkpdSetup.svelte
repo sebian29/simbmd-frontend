@@ -2,6 +2,7 @@
   import type { BarisImpor } from '$lib/impor'
   import type { SkpdCreate } from '$lib/types'
   import ImporCsv from './ImporCsv.svelte'
+  import { levelDariKode, rapikanKodeUnit } from '$lib/organisasi'
 
   let { daftar = $bindable() }: { daftar: SkpdCreate[] } = $props()
 
@@ -9,6 +10,12 @@
   let draf = $state(kosong())
   let galat = $state('')
   let diimpor = $state(0)
+  let dilewati = $state(0)
+
+  const kodeSkpd = (kode: string) => {
+    const rapi = rapikanKodeUnit(kode)
+    return rapi && levelDariKode(rapi) === 'PENGGUNA' ? rapi : ''
+  }
 
   const KOLOM: { kunci: keyof SkpdCreate; label: string; wajib?: boolean }[] = [
     { kunci: 'kode', label: 'Kode SKPD', wajib: true },
@@ -22,22 +29,26 @@
 
   const tambah = () => {
     if (!draf.kode.trim() || !draf.nama.trim() || !draf.singkatan.trim()) galat = 'Kode, singkatan, dan nama wajib diisi.'
-    else if (daftar.some((s) => s.kode.toLowerCase() === draf.kode.trim().toLowerCase())) galat = 'Kode SKPD sudah ada di daftar.'
+    else if (!kodeSkpd(draf.kode)) galat = 'Kode SKPD 6 digit, misalnya 01.02.01.'
+    else if (daftar.some((s) => s.kode === kodeSkpd(draf.kode))) galat = 'Kode SKPD sudah ada di daftar.'
     else {
-      daftar.push({ ...draf, kode: draf.kode.trim(), nama: draf.nama.trim(), singkatan: draf.singkatan.trim() })
+      daftar.push({ ...draf, kode: kodeSkpd(draf.kode), nama: draf.nama.trim(), singkatan: draf.singkatan.trim() })
       draf = kosong()
       galat = ''
     }
   }
 
   const impor = (baris: BarisImpor[]) => {
-    const baru = baris.map((b) => ({
-      kode: b.kode, nama: b.nama, singkatan: b.singkatan, kepala: b.kepala ?? '',
+    // Urusan, bidang, dan unit di bawah SKPD tidak masuk setup awal.
+    const skpd = baris.filter((b) => kodeSkpd(b.kode))
+    dilewati = baris.length - skpd.length
+    const baru = skpd.map((b) => ({
+      kode: kodeSkpd(b.kode), nama: b.nama, singkatan: b.singkatan, kepala: b.kepala ?? '',
       pengurusBarang: b.pengurus_barang ?? '', alamat: b.alamat ?? '', telepon: b.telepon ?? '',
     }))
-    const kode = new Set(baru.map((s) => s.kode.toLowerCase()))
+    const kode = new Set(baru.map((s) => s.kode))
     if (!baru.length) return
-    daftar = [...daftar.filter((s) => !kode.has(s.kode.toLowerCase())), ...baru]
+    daftar = [...daftar.filter((s) => !kode.has(s.kode)), ...baru]
     diimpor = baru.length
   }
 
@@ -52,6 +63,7 @@
 <p class="mb-16">Minimal satu perangkat daerah. Alamat yang kosong membuat kop SKPD memakai alamat daerah.</p>
 <ImporCsv jenis="skpd" onbaca={impor} />
 {#if diimpor}<p class="text-sm mt-8" role="status">{diimpor} SKPD dibaca dari berkas.</p>{/if}
+{#if dilewati}<p class="text-sm mt-8" role="status">{dilewati} baris urusan, bidang, atau unit di bawah SKPD dilewati. Impor lagi dari Master Data setelah setup.</p>{/if}
 
 <h3 class="section-title mt-24">Tambah satu per satu</h3>
 <div class="form-grid">

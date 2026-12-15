@@ -21,7 +21,7 @@
     id,
     name,
     value = $bindable(0),
-    placeholder = '0',
+    placeholder = '0,00',
     disabled = false,
     readonly = false,
     required = false,
@@ -32,63 +32,51 @@
     oninput,
   }: Props = $props()
 
-  const formatThousand = (num: number): string => {
-    if (!num || isNaN(num) || num <= 0) return ''
-    return new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(num)
+  const ribuan = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 })
+  const lengkap = new Intl.NumberFormat('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+  const tampilkan = (n: number): string => (n > 0 ? lengkap.format(n) : '')
+
+  /** Teks isian: titik pemisah ribuan, koma pemisah desimal, paling banyak dua angka di belakangnya. */
+  const rapikan = (raw: string): { teks: string; angka: number } => {
+    const [bulat, ...ekor] = raw.replace(/[^\d,]/g, '').split(',')
+    const adaKoma = ekor.length > 0
+    const desimal = ekor.join('').slice(0, 2)
+    if (!bulat && !adaKoma) return { teks: '', angka: 0 }
+    const angka = Number(`${bulat || '0'}.${desimal || '0'}`)
+    return { teks: ribuan.format(Number(bulat || '0')) + (adaKoma ? `,${desimal}` : ''), angka }
   }
 
-  const parseDigits = (raw: string): number => {
-    const clean = raw.replace(/[^\d]/g, '')
-    if (!clean) return 0
-    const parsed = parseInt(clean, 10)
-    return isNaN(parsed) ? 0 : parsed
-  }
-
-  let displayString = $state(value > 0 ? formatThousand(value) : '')
+  let displayString = $state(tampilkan(value))
   let inputEl: HTMLInputElement | null = $state(null)
 
   // Sinkronisasi bila nilai luar berubah
   $effect(() => {
-    const curVal = parseDigits(displayString)
-    if (curVal !== value) {
-      displayString = value > 0 ? formatThousand(value) : ''
-    }
+    if (rapikan(displayString).angka !== value) displayString = tampilkan(value)
   })
 
   const handleInput = (e: Event & { currentTarget: HTMLInputElement }) => {
     const input = e.currentTarget
     const raw = input.value
-    const cursorPos = input.selectionStart ?? raw.length
+    const sebelumKursor = raw.slice(0, input.selectionStart ?? raw.length).replace(/[^\d,]/g, '').length
 
-    // Hitung berapa digit yang ada sebelum kursor lama
-    const digitsBeforeCursor = raw.slice(0, cursorPos).replace(/[^\d]/g, '').length
+    const { teks, angka } = rapikan(raw)
+    value = angka
+    displayString = teks
+    input.value = teks
 
-    const numVal = parseDigits(raw)
-    value = numVal
-
-    const formatted = numVal > 0 ? formatThousand(numVal) : ''
-    displayString = formatted
-    input.value = formatted
-
-    // Hitung posisi kursor baru yang proporsional
-    let newCursorPos = 0
-    let digitsCount = 0
-    for (let i = 0; i < formatted.length; i++) {
-      if (/\d/.test(formatted[i])) {
-        digitsCount++
-      }
-      if (digitsCount === digitsBeforeCursor) {
-        newCursorPos = i + 1
-        break
-      }
+    // Kursor tetap di belakang karakter yang sama walau titik ribuan bergeser.
+    let posisi = 0
+    for (let i = 0, n = 0; i < teks.length && n < sebelumKursor; i++) {
+      if (/[\d,]/.test(teks[i])) n++
+      posisi = i + 1
     }
-    if (digitsBeforeCursor === 0) newCursorPos = 0
-    if (digitsCount < digitsBeforeCursor) newCursorPos = formatted.length
+    input.setSelectionRange(posisi, posisi)
 
-    input.setSelectionRange(newCursorPos, newCursorPos)
-
-    oninput?.(numVal)
+    oninput?.(angka)
   }
+
+  const handleBlur = () => (displayString = tampilkan(value))
 
   const handleChange = () => {
     onchange?.(value)
@@ -103,7 +91,7 @@
       {name}
       bind:this={inputEl}
       type="text"
-      inputmode="numeric"
+      inputmode="decimal"
       class="input currency-input mono"
       class:input--invalid={invalid}
       {placeholder}
@@ -113,6 +101,7 @@
       value={displayString}
       oninput={handleInput}
       onchange={handleChange}
+      onblur={handleBlur}
     />
   </div>
 

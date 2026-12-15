@@ -10,7 +10,7 @@ const akun = {
   username: 'uji.admin', password: 'KataSandi12345',
 }
 const profil = {
-  ...profilKosong(), tingkat: 'PROVINSI', namaDaerah: 'Contoh', provinsi: 'Contoh', ibuKota: 'Kota Contoh',
+  ...profilKosong(), tingkat: 'PROVINSI', namaDaerah: 'Contoh', provinsi: 'Contoh', kodeProvinsi: '35', ibuKota: 'Kota Contoh',
   alamat: 'Jalan Satu', telepon: '021', email: 'a@contoh.go.id',
 }
 

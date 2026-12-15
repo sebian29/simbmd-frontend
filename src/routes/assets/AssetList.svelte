@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { registerRingkas } from '$lib/kode-register'
   import { onMount } from 'svelte'
   import { api } from '$lib/api'
   import { router } from '$lib/router.svelte'
@@ -16,6 +17,12 @@
   import KibBadge from '$lib/components/KibBadge.svelte'
   import Modal from '$lib/components/Modal.svelte'
   import Icon from '$lib/components/Icon.svelte'
+  import ImporAsetModal from '$lib/components/ImporAsetModal.svelte'
+  import { bolehImporAset } from '$lib/impor-aset'
+  import { imporAset } from '$lib/stores/impor-aset.svelte'
+  import { auth } from '$lib/stores/auth.svelte'
+
+  const GAMBAR_DEFAULT = `${import.meta.env.BASE_URL}aset-default.svg`
 
   const pager = createPager<Asset>((query) => api.assets.list(query), { sort: 'updatedAt,desc' })
 
@@ -25,6 +32,7 @@
   let confirmDelete = $state<Asset[] | null>(null)
   let busy = $state(false)
   let exporting = $state(false)
+  let imporOpen = $state(false)
   let searchTimer: ReturnType<typeof setTimeout> | undefined
 
   const q = $derived(router.query.q ?? '')
@@ -39,15 +47,14 @@
   const columns: Column[] = [
     { key: 'nama', label: 'Aset', sortable: true },
     { key: 'kib', label: 'KIB', width: '62px' },
-    { key: 'skpdNama', label: 'SKPD / Unit Kerja', sortable: true },
-    { key: 'lokasiNama', label: 'Lokasi' },
+    { key: 'skpdNama', label: 'SKPD / Lokasi', sortable: true },
     { key: 'nilaiPerolehan', label: 'Nilai Perolehan', align: 'right', sortable: true },
-    { key: 'kondisi', label: 'Kondisi' },
-    { key: 'status', label: 'Status' },
+    { key: 'kondisi', label: 'Kondisi / Status' },
     { key: 'aksi', label: '', align: 'right', width: '84px' },
   ]
 
   $effect(() => {
+    void imporAset.versi // muat ulang saat impor di latar menambah aset
     void pager.load({ ...filters })
   })
 
@@ -104,15 +111,20 @@
       const stamp = new Date().toISOString().slice(0, 10)
       downloadCsv(
         `data-aset-bmd-${stamp}.csv`,
-        ['Kode Register', 'NIBAR', 'Nama Aset', 'KIB', 'Jenis', 'SKPD', 'Lokasi', 'Tanggal Perolehan', 'Tanggal Dokumen (BAST)', 'Nilai Perolehan', 'Nilai Buku', 'Komptabilitas', 'Kondisi', 'Status'],
+        ['Kode Label', 'Kode Register', 'NIBAR', 'Nama Aset', 'KIB', 'Jenis', 'SKPD', 'Lokasi', 'Tanggal Perolehan', 'Tanggal Dokumen (BAST)', 'Nilai Perolehan', 'Nilai Buku', 'Komptabilitas', 'Kondisi', 'Status'],
         result.content.map((a) => [
-          a.kodeRegister, a.nibar, a.nama, a.posReklasifikasi ? POS_NON_KIB_LABEL[a.posReklasifikasi === 'BERSEJARAH' ? 'SEJARAH' : 'LAIN'] : `KIB ${a.kib}`, a.jenis, a.skpdNama, a.lokasiNama,
+          a.kodeLabel, a.kodeRegister, a.nibar, a.nama, a.posReklasifikasi ? POS_NON_KIB_LABEL[a.posReklasifikasi === 'BERSEJARAH' ? 'SEJARAH' : 'LAIN'] : `KIB ${a.kib}`, a.jenis, a.skpdNama, a.lokasiNama,
           a.tanggalPerolehan.slice(0, 10), a.tanggalDokumen?.slice(0, 10) ?? '', a.nilaiPerolehan, a.nilaiBuku,
           a.komptabilitas ? KOMPTABILITAS_LABEL[a.komptabilitas] : '',
           KONDISI_LABEL[a.kondisi], STATUS_LABEL[a.status],
         ]),
       )
-      toast.success(`${formatNumber(result.content.length)} baris diekspor ke CSV.`)
+      const total = result.page.totalElements
+      if (total > result.content.length) {
+        toast.error(`Hanya ${formatNumber(result.content.length)} dari ${formatNumber(total)} aset yang diekspor. Persempit filter untuk mengekspor sisanya.`)
+      } else {
+        toast.success(`${formatNumber(result.content.length)} baris diekspor ke CSV.`)
+      }
     } catch (err) {
       toast.error((err as { messageForUser?: string }).messageForUser ?? 'Gagal mengekspor data.')
     } finally {
@@ -154,10 +166,17 @@
   <button class="btn btn--sm" onclick={exportCsv} disabled={exporting}>
     <Icon name="download" size={15} /> {exporting ? 'Mengekspor…' : 'Ekspor CSV'}
   </button>
+  {#if bolehImporAset(auth.user?.role)}
+    <button class="btn btn--sm" onclick={() => (imporOpen = true)}>
+      <Icon name="upload" size={15} /> Impor
+    </button>
+  {/if}
   <a class="btn btn--primary btn--sm" href="#/aset/baru">
     <Icon name="plus" size={15} /> Tambah Aset
   </a>
 </PageHeader>
+
+{#if imporOpen}<ImporAsetModal onclose={() => (imporOpen = false)} />{/if}
 
 <div class="card">
   <div class="card__body" style="padding:14px 16px;border-bottom:1px solid var(--border)">
@@ -169,7 +188,7 @@
           <input
             id="cari-aset"
             class="input"
-            placeholder="Nama, kode register, atau NIBAR…"
+            placeholder="Nama, kode label, register, atau NIBAR…"
             bind:value={searchInput}
             oninput={onSearchInput}
           />
@@ -193,7 +212,7 @@
         <select id="filter-skpd" class="select" value={skpdId} onchange={(e) => setFilter('skpdId', e.currentTarget.value)}>
           <option value="">Semua SKPD</option>
           {#each skpdList as skpd (skpd.id)}
-            <option value={skpd.id}>{skpd.singkatan} · {skpd.nama}</option>
+            <option value={skpd.id}>{skpd.kode} · {skpd.nama}</option>
           {/each}
         </select>
       </div>
@@ -293,9 +312,21 @@
               onchange={() => toggle(a.id)}
               aria-label="Pilih {a.nama}"
             /></label>
+            <img
+              class="aset-thumb"
+              src={a.fotoUrl || GAMBAR_DEFAULT}
+              alt={a.fotoUrl ? `Foto ${a.nama}` : ''}
+              width="44"
+              height="44"
+              loading="lazy"
+              onerror={(e) => {
+                const img = e.currentTarget as HTMLImageElement
+                if (!img.src.endsWith(GAMBAR_DEFAULT)) img.src = GAMBAR_DEFAULT
+              }}
+            />
             <div style="min-width:0">
-              <div class="primary truncate" style="max-width:280px">{a.nama}</div>
-              <div class="text-xs text-muted mono truncate" style="max-width:280px">{a.kodeRegister}</div>
+              <div class="primary truncate" style="max-width:185px">{a.nama}</div>
+              <div class="text-xs text-muted mono" title={a.kodeRegister}>{registerRingkas(a.kodeRegister)}</div>
             </div>
           </div>
         </td>
@@ -307,11 +338,7 @@
         </td>
         <td>
           <div class="truncate" style="max-width:210px">{a.skpdNama}</div>
-          <div class="text-xs text-muted truncate" style="max-width:210px">{a.unitKerja}</div>
-        </td>
-        <td>
-          <div class="truncate" style="max-width:180px">{a.lokasiNama}</div>
-          <div class="text-xs text-muted">{a.ruangan ?? '-'}</div>
+          <div class="text-xs text-muted truncate" style="max-width:210px">{a.lokasiNama}{a.ruangan ? `, ${a.ruangan}` : ''}</div>
         </td>
         <td class="text-right nowrap">
           <div class="primary">{formatRupiah(a.nilaiPerolehan)}</div>
@@ -326,8 +353,9 @@
             </span>
           {/if}
         </td>
-        <td><StatusBadge status={a.kondisi} size="sm" /></td>
-        <td><StatusBadge status={a.status} size="sm" /></td>
+        <td>
+          <div class="aset-status"><StatusBadge status={a.kondisi} size="sm" /><StatusBadge status={a.status} size="sm" /></div>
+        </td>
         <td>
           <div class="cell-actions">
             <a
@@ -384,3 +412,21 @@
     </button>
   {/snippet}
 </Modal>
+
+<style>
+  .aset-status {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .aset-thumb {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    object-fit: cover;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+  }
+</style>

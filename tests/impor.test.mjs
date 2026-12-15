@@ -17,7 +17,9 @@ test('each template passes its own validation', () => {
 })
 
 test('missing, duplicated, and unknown references are rejected', () => {
-  const skpd = { kode: '1', nama: 'A', singkatan: 'A' }
+  const skpd = { kode: '010101', nama: 'A', singkatan: 'A' }
+  assert.equal(galatImpor('skpd', [{ kode: '01.01.01.00001', nama: 'U' }], ['01.01']).length, 1)
+  assert.deepEqual(galatImpor('skpd', [{ kode: '01.01.01.00001', nama: 'U' }], ['01.01.01']), [])
   assert.equal(galatImpor('skpd', [skpd, skpd]).length, 1)
   assert.equal(galatImpor('skpd', [{ ...skpd, nama: '' }]).length, 1)
   assert.equal(galatImpor('lokasi', [{ nama: 'G', skpd: 'X', jenis: 'GEDUNG' }], ['A']).length, 1)

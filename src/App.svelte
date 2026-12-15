@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import type { Component } from 'svelte'
   import { auth } from '$lib/stores/auth.svelte'
   import { theme } from '$lib/stores/theme.svelte'
@@ -22,14 +22,15 @@
   import AssetDetail from '$routes/assets/AssetDetail.svelte'
   import AssetForm from '$routes/assets/AssetForm.svelte'
   import Planning from '$routes/planning/Planning.svelte'
+  import CetakRkbmd from '$routes/planning/CetakRkbmd.svelte'
   import Procurement from '$routes/procurement/Procurement.svelte'
   import Utilization from '$routes/utilization/Utilization.svelte'
   import Maintenance from '$routes/maintenance/Maintenance.svelte'
   import Disposal from '$routes/disposal/Disposal.svelte'
   import Workflow from '$routes/workflow/Workflow.svelte'
   import WorkflowDetail from '$routes/workflow/WorkflowDetail.svelte'
-  import TutupBuku from '$routes/closing/TutupBuku.svelte'
   import Reklasifikasi from '$routes/reclass/Reklasifikasi.svelte'
+  import Mutasi from '$routes/mutasi/Mutasi.svelte'
   import LabelAset from '$routes/reports/LabelAset.svelte'
   import Administration from '$routes/administration/Administration.svelte'
   import MasterData from '$routes/master/MasterData.svelte'
@@ -37,6 +38,12 @@
   import Laporan from '$routes/reports/Laporan.svelte'
   import Users from '$routes/users/Users.svelte'
   import Settings from '$routes/settings/Settings.svelte'
+  import Bantuan from '$routes/help/Bantuan.svelte'
+  import TurPanduan from '$lib/components/TurPanduan.svelte'
+  import ImporAsetPanel from '$lib/components/ImporAsetPanel.svelte'
+  import { imporAset } from '$lib/stores/impor-aset.svelte'
+  import { tur } from '$lib/stores/tur.svelte'
+  import { VERSI } from '$lib/bantuan'
   import NotFound from '$routes/NotFound.svelte'
 
   interface RouteDef {
@@ -51,6 +58,7 @@
     { pattern: '/aset/:id', component: AssetDetail },
     { pattern: '/aset/:id/ubah', component: AssetForm },
     { pattern: '/perencanaan', component: Planning },
+    { pattern: '/perencanaan/cetak', component: CetakRkbmd },
     { pattern: '/pengadaan', component: Procurement },
     { pattern: '/pemanfaatan', component: Utilization },
     { pattern: '/pemeliharaan', component: Maintenance },
@@ -58,14 +66,15 @@
     { pattern: '/alur-kerja', component: Workflow },
     { pattern: '/alur-kerja/:module/:id', component: WorkflowDetail },
     { pattern: '/penatausahaan', component: Administration },
-    { pattern: '/tutup-buku', component: TutupBuku },
     { pattern: '/reklasifikasi', component: Reklasifikasi },
+    { pattern: '/mutasi', component: Mutasi },
     { pattern: '/master', component: MasterData },
     { pattern: '/komptabilitas', component: Komptabilitas },
     { pattern: '/laporan', component: Laporan },
     { pattern: '/label-aset', component: LabelAset },
     { pattern: '/pengguna', component: Users },
     { pattern: '/pengaturan', component: Settings },
+    { pattern: '/bantuan', component: Bantuan },
   ]
 
   const matched = $derived.by(() => {
@@ -111,11 +120,16 @@
   }
 
   const logout = async () => {
+    tur.selesai()
     await auth.logout()
     router.navigate('/login', { replace: true })
   }
 
+  // Kemajuan pembuatan data contoh masif (0 sampai 1); hanya ada pada mode mock.
+  let kemajuanData = $state(1)
+
   onMount(() => {
+    window.addEventListener('simbmd:data', (e) => (kemajuanData = (e as CustomEvent<number>).detail))
     theme.init()
     router.init()
     auth.bootstrap()
@@ -149,6 +163,11 @@
       const next = router.query.next
       router.navigate(next?.startsWith('/') ? next : '/', { replace: true })
     }
+  })
+
+  // Pekerjaan impor milik akun yang sedang masuk; dibuang saat keluar.
+  $effect(() => {
+    if (auth.ready && !auth.isAuthenticated) untrack(() => imporAset.buang())
   })
 
   // Judul dokumen mengikuti halaman aktif
@@ -193,7 +212,6 @@
   </div>
 {:else if auth.user?.wajibGantiPassword}
   <GantiPassword />
-  <ToastStack />
 {:else}
   <div class="app-shell" class:is-collapsed={collapsed} class:is-mobile-open={mobileOpen}>
     <aside class="sidebar">
@@ -233,7 +251,7 @@
 
       <div class="sidebar__foot">
         <strong>Tahun Anggaran {config.tahunAnggaran}</strong>
-        SIMBMD v1.0 · Permendagri 47/2021
+        SIMBMD v{VERSI} · Permendagri 47/2021
       </div>
     </aside>
 
@@ -256,7 +274,7 @@
             <input
               class="input"
               type="search"
-              placeholder="Cari aset, kode register, atau NIBAR…"
+              placeholder="Cari aset, kode label, register, atau NIBAR…"
               bind:value={globalQuery}
               aria-label="Pencarian global"
             />
@@ -309,4 +327,21 @@
   </div>
 {/if}
 
+{#if auth.isAuthenticated}<ImporAsetPanel /><TurPanduan />{/if}
 <ToastStack />
+
+{#if kemajuanData < 1}
+  <div class="data-siap" role="status">
+    <div class="card card__body data-siap__kotak">
+      <strong>Menyiapkan data contoh masif</strong>
+      <progress value={kemajuanData} max="1" aria-label="Kemajuan pembuatan data"></progress>
+      <span class="text-sm text-muted">{Math.round(kemajuanData * 100)}% dari 1.000.000 aset. Data dibuat di peramban ini.</span>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .data-siap { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 16px; background: var(--bg); }
+  .data-siap__kotak { display: grid; gap: 10px; width: min(360px, 100%); text-align: center; }
+  .data-siap progress { width: 100%; accent-color: var(--brand); }
+</style>

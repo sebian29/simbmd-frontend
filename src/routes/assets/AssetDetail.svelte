@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { JENIS_DOKUMEN_LABEL } from '$lib/types'
+  import { RINCIAN_KIB, rincianTerisi } from '$lib/aset-field'
   import { onMount } from 'svelte'
   import { api } from '$lib/api'
   import { router } from '$lib/router.svelte'
@@ -21,6 +23,7 @@
   import Modal from '$lib/components/Modal.svelte'
   import LocationPicker from '$lib/components/LocationPicker.svelte'
   import PermendagriKibReport from '$lib/components/PermendagriKibReport.svelte'
+  import { jadwalPenyusutan, posisiPenyusutan, teksMasa } from '$lib/penyusutan'
 
   let { id }: { id: string } = $props()
 
@@ -78,23 +81,27 @@
       : 0,
   )
 
-  const jadwalPenyusutan = $derived.by(() => {
-    if (!asset || asset.umurEkonomis <= 0) return []
-    const beban = asset.nilaiPerolehan / asset.umurEkonomis
-    const mulai = new Date(asset.tanggalPerolehan).getFullYear()
-    const rows = []
-    let akumulasi = 0
-    for (let i = 0; i < Math.min(asset.umurEkonomis, 10); i++) {
-      akumulasi += beban
-      rows.push({
-        tahun: mulai + i,
-        beban,
-        akumulasi: Math.min(akumulasi, asset.nilaiPerolehan),
-        nilaiBuku: Math.max(0, asset.nilaiPerolehan - akumulasi),
-      })
-    }
-    return rows
+  // Sepuluh tahun di sekitar tahun berjalan.
+  const jadwal = $derived.by(() => {
+    if (!asset) return []
+    const semua = jadwalPenyusutan(asset)
+    const kini = semua.findIndex((b) => b.tahun >= new Date().getFullYear())
+    let mulai = Math.max(0, Math.min((kini < 0 ? semua.length : kini) - 3, semua.length - 10))
+    let akhir = mulai + 10
+    // Tahun yang memuat pemeliharaan atau perubahan umur selalu ikut tampil.
+    semua.forEach((b, i) => {
+      if (!b.kejadian.length) return
+      mulai = Math.min(mulai, i)
+      akhir = Math.max(akhir, i + 1)
+    })
+    return semua.slice(mulai, akhir)
   })
+  const adaKejadian = $derived(jadwal.some((b) => b.kejadian.length > 0))
+  const susutKini = $derived(asset ? posisiPenyusutan(asset, new Date()) : null)
+
+  const nilaiPemeliharaan = $derived(asset?.nilaiPemeliharaan ?? 0)
+  const nilaiAwal = $derived(asset ? asset.nilaiPerolehan - nilaiPemeliharaan : 0)
+  const riwayatPemeliharaan = $derived(mutations.filter((m) => m.jenis === 'PEMELIHARAAN'))
 
   const remove = async () => {
     if (!asset) return
@@ -142,6 +149,9 @@
       {/if}
       <a class="btn btn--sm" href={`#/label-aset?aset=${asset.id}`}>
         <Icon name="printer" size={15} /> Label
+      </a>
+      <a class="btn btn--sm" href={`#/mutasi?aset=${asset.id}`}>
+        <Icon name="activity" size={15} /> Mutasi
       </a>
       <a class="btn btn--sm" href={`#/reklasifikasi?aset=${asset.id}`}>
         <Icon name="sliders" size={15} /> Reklasifikasi
@@ -193,8 +203,8 @@
         {/if}
       </div>
       <div class="row gap-16 row--wrap text-sm text-muted mt-8">
-        <span class="mono">{asset.kodeRegister}</span>
-        {#if asset.nibar}<span>NIBAR {asset.nibar}</span>{/if}
+        <span class="mono" style="min-width:0;overflow-wrap:anywhere">{asset.kodeRegister}</span>
+        {#if asset.nibar && asset.nibar !== asset.kodeRegister}<span style="min-width:0;overflow-wrap:anywhere">NIBAR {asset.nibar}</span>{/if}
         <span>{asset.skpdNama}</span>
       </div>
     </div>
@@ -228,11 +238,18 @@
         <div class="section-title">Identitas Aset</div>
         <div class="kv mb-24">
           <div class="kv__item"><div class="kv__label">Kode Register</div><div class="kv__value mono">{asset.kodeRegister}</div></div>
+          <div class="kv__item"><div class="kv__label">Kode Label</div><div class="kv__value mono">{asset.kodeLabel ?? '-'}</div></div>
           <div class="kv__item"><div class="kv__label">NIBAR</div><div class="kv__value mono">{asset.nibar ?? '-'}</div></div>
           <div class="kv__item"><div class="kv__label">Golongan</div><div class="kv__value mono">{asset.golongan}</div></div>
           <div class="kv__item"><div class="kv__label">Jenis Barang</div><div class="kv__value">{asset.jenis}</div></div>
           <div class="kv__item"><div class="kv__label">KIB</div><div class="kv__value">{KIB_REF[asset.kib].singkat}: {KIB_REF[asset.kib].nama}</div></div>
-          {#if asset.luas}
+          {#if asset.spesifikasi}
+            <div class="kv__item" style="grid-column:span 2"><div class="kv__label">Spesifikasi</div><div class="kv__value">{asset.spesifikasi}</div></div>
+          {/if}
+          {#each rincianTerisi(asset) as [label, nilai] (label)}
+            <div class="kv__item"><div class="kv__label">{label}</div><div class="kv__value">{nilai}</div></div>
+          {/each}
+          {#if asset.luas && !RINCIAN_KIB[asset.kib].some((f) => f.key === 'luas')}
             <div class="kv__item"><div class="kv__label">Luas</div><div class="kv__value">{formatNumber(asset.luas)} {asset.satuanLuas ?? 'm²'}</div></div>
           {/if}
         </div>
@@ -299,6 +316,9 @@
           <div class="kv__item"><div class="kv__label">Sumber Dana</div><div class="kv__value">{asset.sumberDana}</div></div>
           <div class="kv__item"><div class="kv__label">Nomor Dokumen</div><div class="kv__value mono">{asset.nomorDokumen ?? '-'}</div></div>
           <div class="kv__item"><div class="kv__label">Nilai Perolehan</div><div class="kv__value strong">{formatRupiah(asset.nilaiPerolehan)}</div></div>
+          {#if nilaiPemeliharaan > 0}
+            <div class="kv__item"><div class="kv__label">Nilai Pemeliharaan</div><div class="kv__value">{formatRupiah(nilaiPemeliharaan)}</div></div>
+          {/if}
           <div class="kv__item">
             <div class="kv__label">Komptabilitas</div>
             <div class="kv__value">
@@ -338,7 +358,9 @@
           <div class="info-tile">
             <div class="info-tile__label">Nilai Perolehan</div>
             <div class="info-tile__value">{formatRupiah(asset.nilaiPerolehan)}</div>
-            <div class="info-tile__sub">Harga perolehan tercatat</div>
+            <div class="info-tile__sub">
+              {nilaiPemeliharaan > 0 ? `Awal ${formatRupiah(nilaiAwal)} + pemeliharaan` : 'Harga perolehan tercatat'}
+            </div>
           </div>
           <div class="info-tile">
             <div class="info-tile__label">Akumulasi Penyusutan</div>
@@ -352,8 +374,10 @@
           </div>
           <div class="info-tile">
             <div class="info-tile__label">Sisa Masa Manfaat</div>
-            <div class="info-tile__value">{asset.masaManfaatSisa > 0 ? `${asset.masaManfaatSisa} tahun` : 'Habis'}</div>
-            <div class="info-tile__sub">Umur ekonomis {asset.umurEkonomis} tahun</div>
+            <div class="info-tile__value">{susutKini?.sisaBulan ? teksMasa(susutKini.sisaBulan) : 'Habis'}</div>
+            <div class="info-tile__sub">
+              Umur ekonomis {asset.umurEkonomis} tahun{asset.masaManfaatPemeliharaan ? `, +${asset.masaManfaatPemeliharaan} dari pemeliharaan` : ''}
+            </div>
           </div>
         </div>
 
@@ -370,6 +394,22 @@
                   <td class="text-right">{formatRupiah(row.nilai)}</td>
                 </tr>
               {/each}
+              {#if nilaiPemeliharaan > 0}
+                <tr>
+                  <td class="strong">Nilai perolehan awal</td>
+                  <td class="text-right strong">{formatRupiah(nilaiAwal)}</td>
+                </tr>
+                {#each riwayatPemeliharaan as mutasi (mutasi.id)}
+                  <tr>
+                    <td>Pemeliharaan {mutasi.keterangan.split(':')[0]} <span class="text-muted">({formatDate(mutasi.tanggal)})</span></td>
+                    <td class="text-right">{formatRupiah(mutasi.nilai ?? 0)}</td>
+                  </tr>
+                {/each}
+                <tr>
+                  <td class="strong">Nilai pemeliharaan</td>
+                  <td class="text-right strong">{formatRupiah(nilaiPemeliharaan)}</td>
+                </tr>
+              {/if}
               <tr>
                 <td class="strong">Total Nilai Perolehan</td>
                 <td class="text-right strong">{formatRupiah(asset.nilaiPerolehan)}</td>
@@ -386,21 +426,59 @@
           <div class="progress__bar" style="width:{penyusutanPersen}%"></div>
         </div>
 
-        {#if jadwalPenyusutan.length}
-          <div class="section-title">Proyeksi Penyusutan</div>
+        {#if jadwal.length}
+          <div class="section-title">Jadwal Penyusutan</div>
+          <p class="text-sm text-2 mb-8">
+            Dihitung per bulan.
+            {#if susutKini?.sisaBulan}
+              Beban bulan ini {formatRupiah(susutKini.bebanBulanan)}, sisa {teksMasa(susutKini.sisaBulan)}.
+            {/if}
+            {#if nilaiPemeliharaan > 0 || asset.umurEkonomisDiubahPada}
+              Pemeliharaan atau perubahan umur berlaku mulai bulannya; bulan sebelumnya tidak dihitung ulang.
+            {/if}
+          </p>
           <div class="table-wrap">
             <table class="table table--compact">
               <thead>
-                <tr><th>Tahun</th><th class="text-right">Beban Penyusutan</th><th class="text-right">Akumulasi</th><th class="text-right">Nilai Buku</th></tr>
+                <tr>
+                  <th>Tahun</th><th class="text-right">Bulan</th>
+                  {#if adaKejadian}<th class="text-right">Nilai Buku Awal</th><th class="text-right">Penambahan</th>{/if}
+                  <th class="text-right">Beban Penyusutan</th><th class="text-right">Akumulasi</th><th class="text-right">{adaKejadian ? 'Nilai Buku Akhir' : 'Nilai Buku'}</th>
+                </tr>
               </thead>
               <tbody>
-                {#each jadwalPenyusutan as row (row.tahun)}
+                {#each jadwal as row (row.tahun)}
                   <tr>
                     <td class="primary">{row.tahun}</td>
+                    <td class="text-right">{row.bulan}</td>
+                    {#if adaKejadian}
+                      <td class="text-right">{formatRupiah(row.nilaiBukuAwal)}</td>
+                      <td class="text-right" class:tambah={row.penambahan > 0}>
+                        {row.penambahan > 0 ? `+ ${formatRupiah(row.penambahan)}` : '-'}
+                      </td>
+                    {/if}
                     <td class="text-right">{formatRupiah(row.beban)}</td>
                     <td class="text-right">{formatRupiah(row.akumulasi)}</td>
                     <td class="text-right strong">{formatRupiah(row.nilaiBuku)}</td>
                   </tr>
+                  {#each row.kejadian as k, i (i)}
+                    <tr class="kejadian">
+                      <td colspan="7">
+                        <div>
+                          <strong>{formatDate(k.tanggal)} · {k.keterangan ?? (k.nilai > 0 ? 'Pemeliharaan' : 'Perubahan umur ekonomis')}</strong>
+                          {#if k.nilai > 0}
+                            <span>
+                              Nilai buku {formatRupiah(k.bukuSebelum)} + biaya {formatRupiah(k.nilai)} = <strong>{formatRupiah(k.bukuSesudah)}</strong>
+                            </span>
+                          {/if}
+                          <span>
+                            Umur ekonomis {k.tambahTahun >= 0 ? '+' : ''}{k.tambahTahun} tahun. Penyusutan per bulan
+                            {formatRupiah(k.bebanSebelum)} menjadi {formatRupiah(k.bebanSesudah)}.
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                  {/each}
                 {/each}
               </tbody>
             </table>
@@ -465,11 +543,17 @@
                 <div class="file-row__icon"><Icon name="file" size={17} /></div>
                 <div class="grow">
                   <div class="file-row__name">{doc.nama}</div>
-                  <div class="file-row__meta">{titleCase(doc.jenis)} · {formatBytes(doc.ukuran)} · {formatDate(doc.diunggahPada)}</div>
+                  <div class="file-row__meta">{JENIS_DOKUMEN_LABEL[doc.jenis] ?? doc.jenis} · {formatBytes(doc.ukuran)} · {formatDate(doc.diunggahPada)}</div>
                 </div>
-                <button class="btn btn--ghost btn--sm" onclick={() => unduhDokumen(doc.nama)}>
-                  <Icon name="download" size={14} /> Unduh
-                </button>
+                {#if doc.url.startsWith('data:')}
+                  <a class="btn btn--ghost btn--sm" href={doc.url} download={doc.nama}>
+                    <Icon name="download" size={14} /> Unduh
+                  </a>
+                {:else}
+                  <button class="btn btn--ghost btn--sm" onclick={() => unduhDokumen(doc.nama)}>
+                    <Icon name="download" size={14} /> Unduh
+                  </button>
+                {/if}
               </div>
             {/each}
           </div>
@@ -562,6 +646,9 @@
 {/if}
 
 <style>
+  .tambah { color: var(--success); font-weight: 650; white-space: nowrap; }
+  .kejadian td { background: var(--brand-soft); white-space: normal; }
+  .kejadian div { display: flex; flex-direction: column; gap: 2px; position: sticky; left: 12px; max-width: calc(100vw - 90px); width: max-content; font-size: 12.5px; }
   .kib-preview-scroll {
     max-height: 72vh;
     overflow-y: auto;

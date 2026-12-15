@@ -2,6 +2,7 @@
  * Permukaan API terketik yang dipakai seluruh halaman.
  * Semua path relatif terhadap `VITE_API_PREFIX` (default `/api/v1`).
  */
+import type { TampilanLogin } from '$lib/tampilan-login'
 import { config } from '$lib/config'
 import type {
   Asset,
@@ -16,15 +17,25 @@ import type {
   Location,
   LocationCreate,
   Maintenance,
+  OpnameCreate,
+  OpnameDetail,
+  OpnamePeriksa,
   OpnameSession,
+  OpnameTemuanCreate,
   Page,
   PageQuery,
   Procurement,
+  RingkasanModul,
+  RkbmdTersedia,
+  ProcurementCreate,
+  UtilizationCreate,
   RkbmdItem,
   RoomInventory,
+  RoomInventoryDetail,
   Skpd,
   SkpdCreate,
-  SkpdUpdate,
+  UnitOrganisasi,
+  UnitOrganisasiInput,
   Utilization,
   AppUser,
   UserCreate,
@@ -38,15 +49,20 @@ import type {
   KodefikasiBarangCreate,
   KodefikasiBarangUpdate,
   KodefikasiBarangTree,
-  KodefikasiImportResult,
-  TutupBuku,
-  TutupBukuAksi,
-  TutupBukuPosisi,
+  KodefikasiLevel,
+  AturanUmurEkonomis,
+  BeritaAcara,
+  ProsesHitungUlang,
+  PersetujuanAksi,
   Reklasifikasi,
+  MutasiBarang,
+  MutasiCreate,
   ReklasifikasiCreate,
 } from '$lib/types'
 import type { AkunAwal, PengaturanInstansi, SetupStatus } from '$lib/setup'
-import type { BarisImpor, HasilImpor, JenisImpor } from '$lib/impor'
+import type { BarisImpor, HasilImpor, JenisReferensi } from '$lib/impor'
+import type { BarisKodefikasi } from '$lib/kodefikasi-impor'
+import type { LaporanDokumen } from '$lib/utils/laporan'
 import { http } from './http'
 import { normalizePage } from './pagination'
 
@@ -56,6 +72,8 @@ export interface SetupRequest extends PengaturanInstansi {
   adminBmd: AkunAwal | null
   skpd: SkpdCreate[]
   komptabilitas: Pick<KomptabilitasConfig, 'ambangNilai' | 'aturan' | 'pemeliharaanMatriks'>
+  /** Tingkat kodefikasi tempat umur ekonomis ditetapkan. */
+  levelUmurEkonomis: KodefikasiLevel
 }
 
 export interface HealthInfo {
@@ -91,6 +109,9 @@ export const api = {
     selesaikan: (body: SetupRequest) => http.post<SetupStatus>('/setup', body, { auth: false }),
   },
   settings: {
+    login: () => http.get<TampilanLogin>('/settings/login', { auth: false }),
+    saveLogin: (body: TampilanLogin) => http.put<TampilanLogin>('/settings/login', body),
+    kosongkanData: () => http.post<void>('/settings/kosongkan-data', { konfirmasi: true }),
     instansi: () => http.get<PengaturanInstansi>('/settings/instansi'),
     saveInstansi: (body: PengaturanInstansi) => http.put<PengaturanInstansi>('/settings/instansi', body),
   },
@@ -114,10 +135,14 @@ export const api = {
     create: (body: Partial<Asset>) => http.post<Asset>('/assets', body),
     createBatch: (aset: Partial<Asset>, jumlah: number) =>
       http.post<{ jumlah: number; items: Asset[] }>('/assets/batch', { jumlah, aset }),
+    impor: (baris: BarisImpor[]) =>
+      http.post<{ ditambahkan: number; galat: { indeks: number; pesan: string }[] }>('/assets/import', { baris }),
     update: (id: string, body: Partial<Asset>) => http.put<Asset>(`/assets/${id}`, body),
     remove: (id: string) => http.delete<void>(`/assets/${id}`),
     mutations: (id: string) => http.get<AssetMutation[]>(`/assets/${id}/mutations`),
-    nextRegister: () => http.get<{ kodeRegister: string }>('/assets/next-register'),
+    /** Pratinjau kode register; nomor pasti ditetapkan server saat aset disimpan. */
+    nextRegister: (query: { skpdId: string; lokasiId: string; kodefikasiId: string; komptabilitas: string; tanggalPerolehan: string }) =>
+      http.get<{ kodeRegister: string }>('/assets/next-register', { query }),
     uploadDocument: (id: string, file: File) =>
       http.upload<AssetDocument>(`/assets/${id}/documents`, file),
   },
@@ -134,6 +159,9 @@ export const api = {
 
   /* ── Pengadaan ────────────────────────────────────────── */
   procurement: {
+    rkbmdTersedia: () => http.get<RkbmdTersedia[]>('/procurements/rkbmd-tersedia'),
+    create: (body: ProcurementCreate) => http.post<Procurement>('/procurements', body),
+    ringkasan: (query: Record<string, string>) => http.get<RingkasanModul>('/procurements/ringkasan', { query }),
     list: (query: PageQuery) =>
       toPage<Procurement>(http.get('/procurements', { query: query as Record<string, string | number | boolean | undefined> }), sizeOf(query)),
     get: (id: string) => http.get<Procurement>(`/procurements/${id}`),
@@ -141,6 +169,8 @@ export const api = {
 
   /* ── Pemanfaatan ──────────────────────────────────────── */
   utilization: {
+    create: (body: UtilizationCreate) => http.post<Utilization>('/utilizations', body),
+    ringkasan: (query: Record<string, string>) => http.get<RingkasanModul>('/utilizations/ringkasan', { query }),
     list: (query: PageQuery) =>
       toPage<Utilization>(http.get('/utilizations', { query: query as Record<string, string | number | boolean | undefined> }), sizeOf(query)),
     get: (id: string) => http.get<Utilization>(`/utilizations/${id}`),
@@ -148,6 +178,7 @@ export const api = {
 
   /* ── Pemeliharaan ─────────────────────────────────────── */
   maintenance: {
+    ringkasan: (query: Record<string, string>) => http.get<RingkasanModul>('/maintenances/ringkasan', { query }),
     list: (query: PageQuery) =>
       toPage<Maintenance>(http.get('/maintenances', { query: query as Record<string, string | number | boolean | undefined> }), sizeOf(query)),
     get: (id: string) => http.get<Maintenance>(`/maintenances/${id}`),
@@ -159,24 +190,25 @@ export const api = {
     list: (query: PageQuery) =>
       toPage<Disposal>(http.get('/disposals', { query: query as Record<string, string | number | boolean | undefined> }), sizeOf(query)),
     get: (id: string) => http.get<Disposal>(`/disposals/${id}`),
+    create: (body: Partial<Disposal>) => http.post<Disposal>('/disposals', body),
+    unggahBeritaAcara: (id: string, body: BeritaAcara) => http.put<Disposal>(`/disposals/${id}/berita-acara`, body),
     updateStatus: (id: string, status: WorkflowStatus) =>
       http.patch<Disposal>(`/disposals/${id}/status`, { status }),
   },
 
-  /* ── Tutup buku tahunan ───────────────────────────────── */
-  tutupBuku: {
-    berjalan: () => http.get<TutupBuku[]>('/tutup-buku'),
-    posisi: (skpdId: string) => http.get<TutupBukuPosisi>('/tutup-buku/posisi', { query: { skpdId } }),
-    ajukan: (body: { skpdId: string; tahun: number; catatan?: string }) => http.post<TutupBuku>('/tutup-buku', body),
-    tindak: (id: string, aksi: TutupBukuAksi, catatan?: string) =>
-      http.patch<TutupBuku>(`/tutup-buku/${id}`, { aksi, catatan }),
+  /* ── Mutasi barang ─────────────────────────────────────── */
+  mutasi: {
+    list: () => http.get<MutasiBarang[]>('/mutasi'),
+    ajukan: (body: MutasiCreate) => http.post<MutasiBarang>('/mutasi', body),
+    tindak: (id: string, aksi: PersetujuanAksi, catatan?: string) =>
+      http.patch<MutasiBarang>(`/mutasi/${id}`, { aksi, catatan }),
   },
 
   /* ── Reklasifikasi BMD ────────────────────────────────── */
   reklasifikasi: {
     list: () => http.get<Reklasifikasi[]>('/reklasifikasi'),
     ajukan: (body: ReklasifikasiCreate) => http.post<Reklasifikasi>('/reklasifikasi', body),
-    tindak: (id: string, aksi: TutupBukuAksi, catatan?: string) =>
+    tindak: (id: string, aksi: PersetujuanAksi, catatan?: string) =>
       http.patch<Reklasifikasi>(`/reklasifikasi/${id}`, { aksi, catatan }),
   },
 
@@ -191,20 +223,35 @@ export const api = {
       http.patch<WorkflowItem>(`/workflow/${module}/${id}`, { action, catatan }),
   },
 
-  /* ── Laporan (sementara disusun di frontend) ──────────── */
+  /* ── Laporan ─────────────────────────────────────────── */
   reports: {
     mutations: (query: PageQuery) =>
       http.get<AssetMutation[]>('/reports/mutations', {
         query: query as Record<string, string | number | boolean | undefined>,
       }),
+    /** Dokumen laporan jadi, disusun di server dari seluruh data. */
+    dokumen: (query: Record<string, string | undefined>) =>
+      http.get<LaporanDokumen>('/reports/dokumen', { query, timeout: 120_000 }),
+    /** PDF buatan backend; tidak tersedia pada mode demo. */
+    pdf: (nama: 'assets' | 'depreciation' | 'mutations', query: Record<string, string | undefined>) =>
+      http.get<Blob>(`/reports/${nama}.pdf`, { query, blob: true, timeout: 120_000 }),
   },
 
   /* ── Penatausahaan ────────────────────────────────────── */
   inventory: {
     rooms: (query: PageQuery) =>
       toPage<RoomInventory>(http.get('/inventory/rooms', { query: query as Record<string, string | number | boolean | undefined> }), sizeOf(query)),
+    room: (id: string) => http.get<RoomInventoryDetail>(`/inventory/rooms/${encodeURIComponent(id)}`),
     opname: (query: PageQuery) =>
       toPage<OpnameSession>(http.get('/inventory/opname', { query: query as Record<string, string | number | boolean | undefined> }), sizeOf(query)),
+    opnameDetail: (id: string) => http.get<OpnameDetail>(`/inventory/opname/${id}`),
+    buatOpname: (body: OpnameCreate) => http.post<OpnameDetail>('/inventory/opname', body),
+    periksa: (id: string, assetId: string, body: OpnamePeriksa) =>
+      http.put<OpnameDetail>(`/inventory/opname/${id}/items/${assetId}`, body),
+    tandaiSesuai: (id: string) => http.post<OpnameDetail>(`/inventory/opname/${id}/tandai-sesuai`, {}),
+    tambahTemuan: (id: string, body: OpnameTemuanCreate) => http.post<OpnameDetail>(`/inventory/opname/${id}/temuan`, body),
+    hapusTemuan: (id: string, temuanId: string) => http.delete<OpnameDetail>(`/inventory/opname/${id}/temuan/${temuanId}`),
+    selesaikan: (id: string) => http.post<OpnameDetail>(`/inventory/opname/${id}/selesai`, {}),
   },
 
   /* ── Master data ──────────────────────────────────────── */
@@ -218,10 +265,18 @@ export const api = {
     komptabilitas: () => http.get<KomptabilitasConfig>('/master/komptabilitas'),
     saveKomptabilitas: (body: Pick<KomptabilitasConfig, 'ambangNilai' | 'aturan'> & Partial<Pick<KomptabilitasConfig, 'pemeliharaanMatriks'>>) =>
       http.put<KomptabilitasConfig>('/master/komptabilitas', body),
-    createSkpd: (body: SkpdCreate) => http.post<Skpd>('/master/skpd', body),
-    updateSkpd: (id: string, body: SkpdUpdate) => http.put<Skpd>(`/master/skpd/${id}`, body),
-    impor: (jenis: JenisImpor, baris: BarisImpor[]) =>
-      http.post<HasilImpor>(`/master/${{ skpd: 'skpd', lokasi: 'locations', dana: 'funding-sources' }[jenis]}/import`, { baris }),
+    umurEkonomis: () => http.get<AturanUmurEkonomis>('/master/umur-ekonomis'),
+    /** Menyimpan aturan; bila berubah, server memulai hitung ulang penyusutan di latar belakang. */
+    saveUmurEkonomis: (body: Pick<AturanUmurEkonomis, 'level' | 'nilai'>) =>
+      http.put<AturanUmurEkonomis>('/master/umur-ekonomis', body),
+    prosesUmurEkonomis: () => http.get<ProsesHitungUlang | null>('/master/umur-ekonomis/proses'),
+    /** Seluruh pohon organisasi, urut kode. `skpd()` hanya level pengguna barang. */
+    organisasi: () => http.get<UnitOrganisasi[]>('/master/organisasi'),
+    tambahUnit: (body: UnitOrganisasiInput) => http.post<UnitOrganisasi>('/master/organisasi', body),
+    ubahUnit: (id: string, body: UnitOrganisasiInput) => http.put<UnitOrganisasi>(`/master/organisasi/${id}`, body),
+    hapusUnit: (id: string) => http.delete<void>(`/master/organisasi/${id}`),
+    impor: (jenis: JenisReferensi, baris: BarisImpor[], dryRun = false) =>
+      http.post<HasilImpor>(`/master/${{ skpd: 'skpd', lokasi: 'locations', dana: 'funding-sources' }[jenis]}/import`, { baris, ...(dryRun && { dryRun }) }),
     createLocation: (body: LocationCreate) => http.post<Location>('/master/locations', body),
     createFundingSource: (body: FundingSourceCreate) => http.post<FundingSource>('/master/funding-sources', body),
   },
@@ -237,7 +292,7 @@ export const api = {
     update: (id: string, body: KodefikasiBarangUpdate) => http.put<KodefikasiBarang>(`/kodefikasi-barang/${id}`, body),
     remove: (id: string) => http.delete<void>(`/kodefikasi-barang/${id}`),
     export: () => http.get<{ csv: string; filename: string }>('/kodefikasi-barang/export'),
-    import: (csv: string) => http.post<KodefikasiImportResult>('/kodefikasi-barang/import', { csv }),
+    import: (baris: Omit<BarisKodefikasi, 'nomorBaris'>[]) => http.post<HasilImpor>('/kodefikasi-barang/import', { baris }),
   },
 
   /* ── Pengguna ─────────────────────────────────────────── */

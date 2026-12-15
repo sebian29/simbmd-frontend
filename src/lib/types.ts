@@ -7,6 +7,8 @@
 /* ─────────────────────────── Referensi ─────────────────────────── */
 
 /** Kode Inventaris Barang sesuai Permendagri 47/2021 (Lampiran I). */
+import type { LevelUnit } from './organisasi'
+
 export type KibCode = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G'
 
 export const KIB_REF: Record<KibCode, { kode: string; nama: string; singkat: string }> = {
@@ -139,10 +141,26 @@ export const NILAI_KOMPONEN_KEYS: (keyof NilaiKomponen)[] = [
 
 /* ─────────────────────────── Aset / BMD ─────────────────────────── */
 
+export const JENIS_DOKUMEN_LABEL = {
+  BAST: 'Berita Acara Serah Terima (BAST)',
+  SP2D: 'SP2D',
+  SERTIFIKAT: 'Sertifikat',
+  IMB: 'IMB / PBG',
+  KONTRAK: 'Kontrak / SPK',
+  FAKTUR: 'Faktur / Kuitansi',
+  BPKB: 'BPKB',
+  STNK: 'STNK',
+  BERITA_ACARA: 'Berita Acara Lain',
+  FOTO: 'Foto',
+  LAINNYA: 'Dokumen Lainnya',
+} as const
+
+export type JenisDokumen = keyof typeof JENIS_DOKUMEN_LABEL
+
 export interface AssetDocument {
   id: string
   nama: string
-  jenis: 'BAST' | 'FAKTUR' | 'SERTIFIKAT' | 'FOTO' | 'BERITA_ACARA' | 'LAINNYA'
+  jenis: JenisDokumen
   url: string
   ukuran?: number
   diunggahPada: string
@@ -152,6 +170,8 @@ export interface Asset {
   id: string
   kodeRegister: string
   nibar?: string
+  /** Penanda pendek pada label; ditetapkan server saat dicatat dan tidak pernah berubah. */
+  kodeLabel?: string
   nama: string
   kib: KibCode
   golongan: string
@@ -177,7 +197,20 @@ export interface Asset {
   sumberDana: string
   nomorDokumen?: string
   tanggalDokumen?: string
+  /** Komponen biaya perolehan awal. Biaya pemeliharaan tidak masuk sini, lihat nilaiPemeliharaan. */
   komponenNilai?: NilaiKomponen
+  /** Riwayat yang mengubah dasar penyusutan: kapitalisasi pemeliharaan dan perubahan umur ekonomis. */
+  penyesuaian?: import('./penyusutan').PenyesuaianAset[]
+  /** Total biaya pemeliharaan yang dikapitalisasi. nilaiPerolehan = komponenNilai + nilaiPemeliharaan. */
+  nilaiPemeliharaan?: number
+  /** Total masa manfaat (tahun) yang bertambah karena pemeliharaan. */
+  masaManfaatPemeliharaan?: number
+  /** Waktu umur ekonomis terakhir diubah oleh hitung ulang aturan umur per kodefikasi. */
+  umurEkonomisDiubahPada?: string
+  /** Waktu opname fisik terakhir yang menemukan barang ini. */
+  opnameTerakhir?: string
+  /** Opname terakhir tidak menemukan barang ini; perlu tindak lanjut penghapusan atau pencarian. */
+  opnameTidakDitemukan?: boolean
   komptabilitas?: Komptabilitas
   /** Referensi ke master kodefikasi barang (Permendagri 108/2016). */
   kodefikasiId?: string
@@ -186,7 +219,7 @@ export interface Asset {
   /** Diisi bila reklasifikasi memindahkan aset keluar dari pos asalnya. */
   posReklasifikasi?: 'ASET_LAINNYA' | 'BERSEJARAH'
   /** Kode asal aset hilang, dipakai saat ditemukan kembali. */
-  hilang?: { kodefikasiId?: string; kodeRekening?: string; namaRekening?: string; golongan: string }
+  hilang?: { kodefikasiId?: string; kodeRekening?: string; namaRekening?: string; golongan: string; jenis?: string }
   pengurusBarang?: string
   penanggungJawab?: string
   luas?: number
@@ -220,6 +253,18 @@ export interface Asset {
   lokasiProyek?: string
   targetSelesai?: string
   persentaseKemajuan?: number
+  /** Bukti kepemilikan tanah (KIB A). */
+  noSertifikat?: string
+  tanggalSertifikat?: string
+  penggunaanTanah?: string
+  /** KIB B. */
+  nomorPabrik?: string
+  nomorBpkb?: string
+  /** KIB D. */
+  konstruksi?: string
+  /** KIB E dan G. */
+  judul?: string
+  pencipta?: string
   fotoUrl?: string
   dokumen?: AssetDocument[]
   createdAt: string
@@ -241,11 +286,17 @@ export interface AssetMutation {
     | 'PEMELIHARAAN'
     | 'PEMANFAATAN'
     | 'PENGHAPUSAN'
+    | 'OPNAME'
   keterangan: string
   nilai?: number
   dari?: string
   ke?: string
   oleh: string
+  /** Diisi pada mutasi antar SKPD agar laporan SKPD asal tetap memuatnya. */
+  skpdTerkait?: string[]
+  asetNama?: string
+  kodeRegister?: string
+  kib?: PosAset
 }
 
 /* ───────────────────── Perencanaan (RKBMD) ───────────────────── */
@@ -302,33 +353,60 @@ export interface WorkflowFields {
   disetujuiPada?: string
 }
 
+export type RkbmdJenis = 'PENGADAAN' | 'PEMELIHARAAN' | 'PEMANFAATAN' | 'PEMINDAHTANGANAN' | 'PENGHAPUSAN'
+
+/** Satu baris usulan RKBMD. Format resminya tidak memuat biaya. */
 export interface RkbmdItem extends WorkflowFields {
   id: string
   nomor: string
   tahunAnggaran: number
   skpdNama: string
+  jenis: RkbmdJenis
+  kodeBarang: string
   namaBarang: string
   kib: KibCode
-  jenis: 'BARU' | 'PENGGANTIAN' | 'PEMELIHARAAN' | 'PEMANFAATAN'
   jumlah: number
   satuan: string
-  estimasiBiaya: number
-  sumberDana: string
-  prioritas: 'TINGGI' | 'SEDANG' | 'RENDAH'
   status: WorkflowStatus
   diajukanOleh: string
   diajukanPada: string
   catatan?: string
-  /** Aset BMD yang dikaitkan dengan usulan ini (wajib untuk pemeliharaan, penghapusan, pemanfaatan). */
+  keterangan?: string
+  /** Barang pada daftar barang; wajib untuk semua jenis selain pengadaan. */
   asetId?: string
   asetKodeRegister?: string
   asetNama?: string
+  /** Pengadaan dan pemeliharaan: dari Rencana Kerja SKPD. */
+  program?: string
+  /** Pengadaan. */
+  kebutuhanMaksimum?: number
+  jumlahOptimalisasi?: number
+  kebutuhanRiil?: number
+  /** Pemeliharaan. */
+  statusBarang?: string
+  kondisi?: Kondisi
+  namaPemeliharaan?: string
+  /** Pemanfaatan, pemindahtanganan, dan penghapusan. */
+  spesifikasi?: string
+  nibar?: string
+  lokasi?: string
+  peruntukan?: string
+  bentuk?: string
+  jangkaWaktu?: string
+  nilaiPerolehan?: number
+  alasan?: string
 }
 
 /* ───────────────────────── Pengadaan ───────────────────────── */
 
 export interface Procurement extends WorkflowFields {
   id: string
+  /** Usulan RKBMD yang menjadi dasar paket. */
+  rkbmdId?: string
+  rkbmdNomor?: string
+  namaBarang?: string
+  jumlah?: number
+  satuan?: string
   nomor: string
   paket: string
   skpdNama: string
@@ -348,6 +426,8 @@ export interface Procurement extends WorkflowFields {
 
 export interface Utilization extends WorkflowFields {
   id: string
+  asetId?: string
+  asetKodeRegister?: string
   nomor: string
   skpdNama: string
   bentuk: 'SEWA' | 'PINJAM_PAKAI' | 'KSP' | 'BOT' | 'KSPI' | 'KERJA_SAMA_PEMANFAATAN'
@@ -390,8 +470,19 @@ export interface Maintenance extends WorkflowFields {
 
 /* ─────────────────── Penghapusan & Pemusnahan ─────────────────── */
 
+export interface BeritaAcara {
+  nomor: string
+  tanggal: string
+  nama: string
+  url: string
+  ukuran: number
+}
+
 export interface Disposal extends WorkflowFields {
+  /** Wajib ada sebelum usulan pemusnahan diselesaikan. */
+  beritaAcara?: BeritaAcara & { diunggahPada: string; diunggahOleh: string }
   id: string
+  asetId?: string
   nomor: string
   asetNama: string
   kodeRegister: string
@@ -439,33 +530,164 @@ export interface WorkflowTransitionRequest {
 /* ───────────────────── Penatausahaan / KIR ───────────────────── */
 
 export interface RoomInventory {
+  /** Kunci stabil: skpdId|lokasiId|ruangan. Dikodekan saat dipakai di URL. */
   id: string
+  skpdId: string
   skpdNama: string
+  lokasiNama: string
   ruangan: string
   penanggungJawab: string
   jumlahItem: number
   nilai: number
-  terakhirOpname: string
+  /** Kosong bila belum satu pun barang di ruangan ini pernah diopname. */
+  terakhirOpname?: string
   status: 'LENGKAP' | 'BELUM_LENGKAP' | 'SELISIH'
 }
 
-export interface OpnameSession {
+export interface KirItem {
+  assetId: string
+  kodeRegister: string
+  nama: string
+  kodeRekening?: string
+  merkTipe?: string
+  ukuran?: string
+  bahan?: string
+  tahunPerolehan: number
+  kondisi: Kondisi
+  nilaiPerolehan: number
+  nilaiBuku: number
+  opnameTerakhir?: string
+  opnameTidakDitemukan?: boolean
+}
+
+export interface RoomInventoryDetail extends RoomInventory {
+  items: KirItem[]
+}
+
+export type HasilOpname = 'DITEMUKAN' | 'TIDAK_DITEMUKAN'
+
+export interface OpnameItem {
+  assetId: string
+  kodeRegister: string
+  nama: string
+  lokasiNama: string
+  /** Keadaan menurut pembukuan saat sesi dibuat. */
+  ruanganTercatat: string
+  kondisiTercatat: Kondisi
+  nilaiBuku: number
+  /** null berarti belum diperiksa. */
+  hasil: HasilOpname | null
+  kondisiFisik?: Kondisi
+  ruanganFisik?: string
+  catatan?: string
+  diperiksaOleh?: string
+  diperiksaPada?: string
+}
+
+/** Barang yang ada secara fisik tetapi belum tercatat sebagai aset. */
+export interface OpnameTemuan {
   id: string
-  periode: string
-  skpdNama: string
+  nama: string
+  ruangan: string
+  kondisi: Kondisi
+  catatan?: string
+  dicatatOleh: string
+  dicatatPada: string
+}
+
+export interface OpnameRingkas {
   totalAset: number
   sudahDicek: number
   ditemukan: number
   tidakDitemukan: number
+  kondisiBerbeda: number
+  ruanganBerbeda: number
+  jumlahTemuan: number
+  /** Nilai buku barang yang tidak ditemukan, bernilai negatif. */
   selisihNilai: number
+}
+
+export interface OpnameSession extends OpnameRingkas {
+  id: string
+  nomor: string
+  periode: string
+  skpdId: string
+  skpdNama: string
+  /** Kosong berarti seluruh SKPD. */
+  ruangan?: string
+  lokasiId?: string
   status: 'BERJALAN' | 'SELESAI'
   deadline: string
+  dibuatOleh: string
+  dibuatPada: string
+  selesaiPada?: string
+}
+
+export interface OpnameDetail extends OpnameSession {
+  items: OpnameItem[]
+  temuan: OpnameTemuan[]
+}
+
+export interface OpnameCreate {
+  periode: string
+  skpdId: string
+  ruangan?: string
+  /** Membedakan ruangan bernama sama di lokasi lain; hanya dipakai bersama `ruangan`. */
+  lokasiId?: string
+  deadline: string
+}
+
+export interface OpnamePeriksa {
+  hasil: HasilOpname | null
+  kondisiFisik?: Kondisi
+  ruanganFisik?: string
+  catatan?: string
+}
+
+export interface OpnameTemuanCreate {
+  nama: string
+  ruangan: string
+  kondisi: Kondisi
+  catatan?: string
 }
 
 /* ─────────────────────── Master data ─────────────────────── */
 
+export interface UnitOrganisasi {
+  id: string
+  /** Kode lengkap bertitik, misalnya 01.01.01 (SKPD) atau 01.01.01.00001 (kuasa pengguna). */
+  kode: string
+  nama: string
+  level: LevelUnit
+  parentId: string | null
+  aktif: boolean
+  singkatan?: string
+  kepala?: string
+  pengurusBarang?: string
+  alamat?: string
+  telepon?: string
+  jumlahAset?: number
+  nilaiAset?: number
+}
+
+/** `segmen` adalah kode milik unit itu sendiri; kode lengkapnya disusun server dari induk. */
+export interface UnitOrganisasiInput {
+  parentId: string | null
+  segmen: string
+  nama: string
+  singkatan?: string
+  kepala?: string
+  pengurusBarang?: string
+  alamat?: string
+  telepon?: string
+  aktif: boolean
+}
+
+/** Unit organisasi pada level pengguna barang. */
 export interface Skpd {
   id: string
+  /** Bidang yang membawahi. */
+  parentId?: string | null
   kode: string
   nama: string
   singkatan: string
@@ -487,6 +709,12 @@ export interface Location {
   jenis: 'GEDUNG' | 'TANAH' | 'RUANGAN' | 'GUDANG' | 'LAINNYA'
   luas?: number
   koordinat?: { lat: number; lng: number }
+  /** Unit kuasa atau sub kuasa pemakai lokasi. Kosong berarti di bawah SKPD langsung. */
+  unitId?: string
+  /** Turunan dari unit, diisi server. */
+  unitNama?: string
+  kodeKuasa?: string
+  kodeSubKuasa?: string
 }
 
 export interface FundingSource {
@@ -494,14 +722,17 @@ export interface FundingSource {
   kode: string
   nama: string
   tahun: number
+  /** Kategori sumber dana, sama dengan cara perolehan pada aset. */
+  jenis: CaraPerolehan
+  /** 0 untuk sumber yang tidak dianggarkan (hibah, kerja sama, lainnya). */
   pagu: number
+  /** Dihitung server dari nilai perolehan aset pada tahun tersebut; tidak pernah dikirim klien. */
   realisasi: number
 }
 
 export type SkpdCreate = Pick<Skpd, 'kode' | 'nama' | 'singkatan' | 'kepala' | 'pengurusBarang' | 'alamat' | 'telepon'>
-export type SkpdUpdate = Pick<Skpd, 'kepala' | 'pengurusBarang' | 'alamat' | 'telepon'>
-export type LocationCreate = Pick<Location, 'nama' | 'alamat' | 'skpdNama' | 'jenis'> & Pick<Location, 'luas' | 'koordinat'>
-export type FundingSourceCreate = Omit<FundingSource, 'id'>
+export type LocationCreate = Pick<Location, 'nama' | 'alamat' | 'skpdNama' | 'jenis'> & Pick<Location, 'luas' | 'koordinat' | 'unitId'>
+export type FundingSourceCreate = Omit<FundingSource, 'id' | 'realisasi'>
 
 /* ─────────────────────── Kodefikasi Barang (Permendagri 108/2016) ─────────────────────── */
 
@@ -534,6 +765,32 @@ export const KODEFIKASI_LEVEL_ORDER: KodefikasiLevel[] = [
   'SUB_SUB_RINCIAN_OBJEK',
 ]
 
+/** Aturan umur ekonomis yang melekat pada kodefikasi barang. */
+export interface AturanUmurEkonomis {
+  /** Tingkat kodefikasi paling rinci yang menentukan umur. Kode yang lebih rinci mengikuti induknya di level ini. */
+  level: KodefikasiLevel
+  /** Umur ekonomis dasar (tahun) per id kodefikasi. Kode tanpa nilai mengikuti induknya. */
+  nilai: Record<string, number>
+  diperbaruiPada: string
+  diperbaruiOleh: string
+  /** Proses hitung ulang terakhir, atau null bila belum pernah berjalan. */
+  proses: ProsesHitungUlang | null
+}
+
+export interface ProsesHitungUlang {
+  id: string
+  status: 'BERJALAN' | 'SELESAI' | 'GAGAL'
+  total: number
+  diproses: number
+  /** Jumlah aset yang umurnya benar-benar berubah. */
+  diubah: number
+  dimulaiPada: string
+  selesaiPada?: string
+  /** Taksiran dari laju pemrosesan sejauh ini; kosong sebelum ada aset yang selesai diproses. */
+  estimasiSelesaiPada?: string
+  pesan?: string
+}
+
 export interface KodefikasiBarang {
   id: string
   kode: string
@@ -549,6 +806,9 @@ export interface KodefikasiBarang {
   createdAt: string
   updatedAt: string
   createdBy?: string
+  /** Diisi server pada daftar, supaya induk bisa ditampilkan tanpa memuat semua kode. */
+  parentKode?: string
+  parentNama?: string
 }
 
 export interface KodefikasiBarangTree extends KodefikasiBarang {
@@ -563,13 +823,6 @@ export type KodefikasiBarangCreate = Pick<
 export type KodefikasiBarangUpdate = Partial<
   Pick<KodefikasiBarang, 'kode' | 'nama' | 'level' | 'parentId' | 'uraian' | 'satuan' | 'aktif'>
 >
-
-export interface KodefikasiImportResult {
-  total: number
-  imported: number
-  skipped: number
-  errors: Array<{ baris: number; pesan: string }>
-}
 
 /** Tambahkan field kodefikasi ke Asset. */
 export interface AssetKodefikasiFields {
@@ -711,50 +964,18 @@ export interface PageQuery {
   [key: string]: string | number | boolean | undefined
 }
 
-/* ─────────────────────────── Tutup buku ─────────────────────────── */
+/* ─────────────────────────── Persetujuan berjenjang ─────────────────────────── */
 
-export type TutupBukuStatus = 'DIAJUKAN' | 'DIVERIFIKASI' | 'SELESAI' | 'DITOLAK'
-export type TutupBukuAksi = 'AJUKAN' | 'VERIFIKASI' | 'SETUJUI' | 'TOLAK'
+export type PersetujuanStatus = 'DIAJUKAN' | 'DIVERIFIKASI' | 'SELESAI' | 'DITOLAK'
+export type PersetujuanAksi = 'AJUKAN' | 'VERIFIKASI' | 'SETUJUI' | 'TOLAK'
 
-export interface TutupBukuRingkasan {
-  jumlahAset: number
-  totalNilaiPerolehan: number
-  totalAkumulasiPenyusutan: number
-  totalNilaiBuku: number
-  perKib: { kib: PosAset; jumlah: number; nilai: number }[]
-}
-
-export interface TutupBukuRiwayat {
+export interface PersetujuanRiwayat {
   at: string
   userId: string
   oleh: string
   role: UserRole
-  aksi: TutupBukuAksi
+  aksi: PersetujuanAksi
   catatan?: string
-}
-
-export interface TutupBuku {
-  id: string
-  tahun: number
-  skpdId: string
-  skpdNama: string
-  status: TutupBukuStatus
-  /** Posisi nilai saat diajukan; harus tetap sama sampai persetujuan akhir. */
-  ringkasan: TutupBukuRingkasan
-  /** Terisi setelah persetujuan akhir. */
-  saldoAwal?: { tahun: number; nilai: number; jumlahAset: number }
-  riwayat: TutupBukuRiwayat[]
-}
-
-export interface TutupBukuPosisi {
-  skpdId: string
-  skpdNama: string
-  /** Tahun buku yang berikutnya harus ditutup. */
-  tahun: number
-  ringkasan: TutupBukuRingkasan
-  saldoAwal?: { tahun: number; nilai: number; jumlahAset: number }
-  tahunTerakhirDitutup?: number
-  daftar: TutupBuku[]
 }
 
 /* ─────────────────────────── Reklasifikasi ─────────────────────────── */
@@ -803,8 +1024,8 @@ export interface Reklasifikasi {
   keterangan?: string
   sebelum: ReklasifikasiPosisi
   sesudah: ReklasifikasiPosisi
-  status: TutupBukuStatus
-  riwayat: TutupBukuRiwayat[]
+  status: PersetujuanStatus
+  riwayat: PersetujuanRiwayat[]
 }
 
 export interface ReklasifikasiCreate {
@@ -815,4 +1036,104 @@ export interface ReklasifikasiCreate {
   dokumen: DokumenSumber
   dokumenPendukung?: string
   keterangan?: string
+}
+
+/* ─────────────────────────── Mutasi Barang ─────────────────────────── */
+
+/** Antar SKPD mengalihkan status penggunaan; internal hanya memindahkan tempat dalam satu SKPD. */
+export type MutasiJenis = 'ANTAR_SKPD' | 'INTERNAL'
+
+export interface PenempatanAset {
+  skpdId: string
+  skpdNama: string
+  lokasiId: string
+  lokasiNama: string
+  ruangan?: string
+  penanggungJawab?: string
+}
+
+export interface MutasiAset {
+  assetId: string
+  assetNama: string
+  kodeRegister: string
+  nilaiPerolehan: number
+  asal: PenempatanAset
+}
+
+export interface MutasiBarang {
+  id: string
+  nomor: string
+  jenis: MutasiJenis
+  asalSkpdId: string
+  asalSkpdNama: string
+  tujuan: PenempatanAset
+  aset: MutasiAset[]
+  /** Tanggal serah terima atau pemindahan. */
+  tanggal: string
+  /** Nomor BAST; wajib untuk antar SKPD. */
+  dokumenNomor?: string
+  alasan: string
+  status: PersetujuanStatus
+  riwayat: PersetujuanRiwayat[]
+}
+
+export interface MutasiCreate {
+  jenis: MutasiJenis
+  assetIds: string[]
+  /** SKPD penerima; hanya untuk antar SKPD. */
+  skpdId?: string
+  lokasiId: string
+  ruangan?: string
+  penanggungJawab?: string
+  tanggal: string
+  dokumenNomor?: string
+  alasan: string
+}
+
+/** Angka ringkas daftar Pengadaan, Pemanfaatan, dan Pemeliharaan. */
+export interface RingkasanModul {
+  jumlah: number
+  perStatus: Partial<Record<WorkflowStatus, number>>
+  /** Jumlah rupiah utama modul. */
+  nilai: number
+  /** Angka kedua: progres rata-rata, kontribusi tahunan, atau biaya selesai. */
+  tambahan: number
+  /** Dokumen lewat jadwal atau segera berakhir. */
+  perhatian: number
+}
+
+/** RKBMD pengadaan disetujui yang masih bisa dibuatkan paket. */
+export interface RkbmdTersedia {
+  id: string
+  nomor: string
+  skpdNama: string
+  tahunAnggaran: number
+  kodeBarang: string
+  namaBarang: string
+  program?: string
+  jumlah: number
+  /** Jumlah yang belum dipakai paket lain. */
+  sisa: number
+  satuan: string
+}
+
+export interface ProcurementCreate {
+  rkbmdId: string
+  paket: string
+  metode: Procurement['metode']
+  penyedia: string
+  jumlah: number
+  nilaiKontrak: number
+  mulai: string
+  selesai: string
+}
+
+export interface UtilizationCreate {
+  asetId: string
+  bentuk: Utilization['bentuk']
+  mitra: string
+  nilai: number
+  kontribusiTahunan?: number
+  periodeMulai: string
+  periodeSelesai: string
 }

@@ -2,9 +2,11 @@
   import { onMount } from 'svelte'
   import { api } from '$lib/api'
   import type { FundingSource, Location, Skpd } from '$lib/types'
-  import type { FundingSourceCreate, LocationCreate, SkpdCreate } from '$lib/types'
+  import type { FundingSourceCreate, LocationCreate, UnitOrganisasi } from '$lib/types'
   import type { KodefikasiBarang, KodefikasiBarangCreate, KodefikasiLevel } from '$lib/types'
   import { KODEFIKASI_LEVEL_LABEL, KODEFIKASI_LEVEL_ORDER } from '$lib/types'
+  import { createPager } from '$lib/utils/pager.svelte'
+  import Pagination from '$lib/components/Pagination.svelte'
   import { auth } from '$lib/stores/auth.svelte'
   import { toast } from '$lib/stores/toast.svelte'
   import { canAddMasterData } from '$lib/master-data-permissions'
@@ -14,9 +16,12 @@
   import Modal from '$lib/components/Modal.svelte'
   import LocationPicker from '$lib/components/LocationPicker.svelte'
   import ImporModal from '$lib/components/ImporModal.svelte'
-  import SkpdModal from '$lib/components/SkpdModal.svelte'
+  import OrganisasiMaster from '$lib/components/OrganisasiMaster.svelte'
   import { router } from '$lib/router.svelte'
   import { parseLocationCoordinates } from '$lib/location-coordinates'
+  import { berpagu } from '$lib/sumber-dana'
+  import CurrencyInput from '$lib/components/CurrencyInput.svelte'
+  import { CARA_PEROLEHAN_LABEL, type CaraPerolehan } from '$lib/types'
 
   type Tab = 'skpd' | 'lokasi' | 'dana' | 'kodefikasi'
 
@@ -28,17 +33,16 @@
   let skpdList = $state<Skpd[]>([])
   let locations = $state<Location[]>([])
   let funding = $state<FundingSource[]>([])
-  let kodefikasiList = $state<KodefikasiBarang[]>([])
   let addOpen = $state(false)
   let imporOpen = $state(false)
-  let skpdDiubah = $state<Skpd | null>(null)
+  let unitList = $state<UnitOrganisasi[]>([])
+  let organisasi = $state<OrganisasiMaster>()
   let saving = $state(false)
   let createError = $state('')
-  let skpdDraft = $state<SkpdCreate>({ kode: '', nama: '', singkatan: '', kepala: '', pengurusBarang: '' })
   let locationDraft = $state<LocationCreate>({ nama: '', alamat: '', skpdNama: '', jenis: 'GEDUNG' })
   let locationLatitude = $state<number | undefined>(undefined)
   let locationLongitude = $state<number | undefined>(undefined)
-  let fundingDraft = $state({ kode: '', nama: '', tahun: '', pagu: '', realisasi: '' })
+  let fundingDraft = $state({ kode: '', nama: '', tahun: '', jenis: 'APBD' as CaraPerolehan, pagu: 0 })
   let kodefikasiDraft = $state<KodefikasiBarangCreate>({
     kode: '',
     nama: '',
@@ -50,49 +54,87 @@
   })
   let kodefikasiEdit = $state<KodefikasiBarang | null>(null)
   let editOpen = $state(false)
-  let kodefikasiFilterLevel = $state<KodefikasiLevel | ''>('')
 
-  /** Tingkatan induk yang diizinkan untuk setiap level anak. */
-  const PARENT_LEVELS: Record<KodefikasiLevel, KodefikasiLevel[]> = {
-    AKUN: [],
-    KELOMPOK: ['AKUN'],
-    JENIS: ['KELOMPOK'],
-    OBJEK: ['JENIS'],
-    RINCIAN_OBJEK: ['OBJEK'],
-    SUB_RINCIAN_OBJEK: ['RINCIAN_OBJEK'],
-    SUB_SUB_RINCIAN_OBJEK: ['SUB_RINCIAN_OBJEK'],
+  /* Kodefikasi disaring dan dipaginasi di server; daftar penuh bisa ribuan baris. */
+  let kodQ = $state('')
+  let kodQTerpakai = $state('')
+  let kodLevel = $state<KodefikasiLevel | ''>('')
+  let kodStatus = $state<'' | 'true' | 'false'>('')
+  const kodPager = createPager<KodefikasiBarang>((query) => api.kodefikasi.list(query), { size: 25, sort: 'kode,asc' })
+  const kodFilter = $derived({ q: kodQTerpakai || undefined, level: kodLevel || undefined, aktif: kodStatus || undefined })
+  const kodFilterAktif = $derived(!!(kodQ || kodLevel || kodStatus))
+  const muatKodefikasi = () => kodPager.load(kodFilter)
+
+  $effect(() => {
+    if (tab !== 'kodefikasi') return
+    void kodPager.load(kodFilter)
+  })
+
+  // Pencarian menunggu jeda mengetik supaya server tidak dipanggil di setiap huruf.
+  $effect(() => {
+    const nilai = kodQ.trim()
+    if (nilai === kodQTerpakai) return
+    const t = setTimeout(() => {
+      kodQTerpakai = nilai
+      kodPager.reset()
+    }, 300)
+    return () => clearTimeout(t)
+  })
+
+  const ubahFilterKod = (aksi: () => void) => {
+    aksi()
+    kodPager.reset()
   }
 
-  const validParents = $derived(
-    kodefikasiList.filter(
-      (p) =>
-        p.level !== 'SUB_SUB_RINCIAN_OBJEK' &&
-        (!kodefikasiDraft.level ||
-          PARENT_LEVELS[kodefikasiDraft.level as KodefikasiLevel]?.includes(p.level)),
-    ),
-  )
+  const resetFilterKod = () => {
+    kodQ = ''
+    kodQTerpakai = ''
+    kodLevel = ''
+    kodStatus = ''
+    kodPager.reset()
+  }
 
-  // Reset parent saat berubah level agar induk selaras dengan tingkatan yang dipilih.
+  /** Induk dicari di server menurut level yang dipilih; hanya 50 teratas dimuat. */
+  let indukOpsi = $state<KodefikasiBarang[]>([])
+  let indukQ = $state('')
+  const levelInduk = $derived(KODEFIKASI_LEVEL_ORDER[KODEFIKASI_LEVEL_ORDER.indexOf(kodefikasiDraft.level as KodefikasiLevel) - 1] as KodefikasiLevel | undefined)
+  const opsiInduk = $derived.by(() => {
+    const dipilih = kodefikasiDraft.parentId
+    if (!dipilih || indukOpsi.some((p) => p.id === dipilih) || kodefikasiEdit?.parentId !== dipilih) return indukOpsi
+    return [{ id: dipilih, kode: kodefikasiEdit.parentKode ?? '', nama: kodefikasiEdit.parentNama ?? '' } as KodefikasiBarang, ...indukOpsi]
+  })
+
   $effect(() => {
-    if (kodefikasiDraft.level && PARENT_LEVELS[kodefikasiDraft.level as KodefikasiLevel]?.length === 0) {
-      kodefikasiDraft.parentId = null
+    if (!addOpen || tab !== 'kodefikasi' || !levelInduk) {
+      indukOpsi = []
+      return
     }
+    const level = levelInduk
+    const q = indukQ.trim()
+    const t = setTimeout(async () => {
+      try {
+        indukOpsi = (await api.kodefikasi.list({ level, aktif: true, q: q || undefined, size: 50, sort: 'kode,asc' })).content
+      } catch {
+        indukOpsi = []
+      }
+    }, 250)
+    return () => clearTimeout(t)
   })
 
   const load = async () => {
     loading = true
     error = ''
     try {
-      const [skpd, loc, dana, kodefikasi] = await Promise.all([
+      const [skpd, loc, dana, unit] = await Promise.all([
         api.master.skpd(),
         api.master.locations(),
         api.master.fundingSources(),
-        api.kodefikasi.list({ size: 500 }),
+        api.master.organisasi(),
       ])
+      unitList = unit
       skpdList = skpd
       locations = loc
       funding = dana
-      kodefikasiList = kodefikasi.content
     } catch (err) {
       error = (err as { messageForUser?: string }).messageForUser ?? 'Gagal memuat master data.'
     } finally {
@@ -108,31 +150,24 @@
 
   const keyword = $derived(q.trim().toLowerCase())
 
-  const filteredSkpd = $derived(
-    skpdList.filter((item) => !keyword || `${item.nama} ${item.kode} ${item.singkatan} ${item.kepala}`.toLowerCase().includes(keyword)),
-  )
+  // Kuasa dan sub kuasa milik SKPD yang dipilih pada form lokasi.
+  const unitLokasi = $derived.by(() => {
+    const skpd = skpdList.find((s) => s.nama === locationDraft.skpdNama)
+    return skpd ? unitList.filter((u) => u.kode.startsWith(`${skpd.kode}.`) && u.aktif) : []
+  })
   const filteredLocations = $derived(
     locations.filter((item) => !keyword || `${item.nama} ${item.alamat} ${item.skpdNama}`.toLowerCase().includes(keyword)),
   )
   const filteredFunding = $derived(
     funding.filter((item) => !keyword || `${item.nama} ${item.kode}`.toLowerCase().includes(keyword)),
   )
-  const filteredKodefikasi = $derived(
-    kodefikasiList.filter(
-      (item) =>
-        (!kodefikasiFilterLevel || item.level === kodefikasiFilterLevel) &&
-        (!keyword || `${item.kode} ${item.nama} ${item.level}`.toLowerCase().includes(keyword)),
-    ),
-  )
 
   const totalNilai = $derived(skpdList.reduce((sum, item) => sum + item.nilaiAset, 0))
-
-  const getParent = (id: string) => kodefikasiList.find((p) => p.id === id)
 
   const canAdd = $derived(canAddMasterData(auth.user?.role))
   const addLabel = $derived(
     tab === 'skpd'
-      ? 'SKPD'
+      ? 'unit'
       : tab === 'lokasi'
         ? 'lokasi'
         : tab === 'dana'
@@ -153,14 +188,15 @@
 
   const openCreate = () => {
     if (!canAdd) return
+    if (tab === 'skpd') return organisasi?.tambah()
     createError = ''
-    skpdDraft = { kode: '', nama: '', singkatan: '', kepala: '', pengurusBarang: '', alamat: '', telepon: '' }
     locationDraft = { nama: '', alamat: '', skpdNama: '', jenis: 'GEDUNG' }
     locationLatitude = undefined
     locationLongitude = undefined
-    fundingDraft = { kode: '', nama: '', tahun: String(new Date().getFullYear()), pagu: '', realisasi: '' }
+    fundingDraft = { kode: '', nama: '', tahun: String(new Date().getFullYear()), jenis: 'APBD', pagu: 0 }
     kodefikasiDraft = { kode: '', nama: '', level: 'AKUN', parentId: null, uraian: '', satuan: '', aktif: true }
     kodefikasiEdit = null
+    indukQ = ''
     addOpen = true
   }
 
@@ -183,6 +219,7 @@
       satuan: item.satuan ?? '',
       aktif: item.aktif,
     }
+    indukQ = ''
     addOpen = true
   }
 
@@ -190,8 +227,10 @@
     if (!canAdd || !window.confirm(`Hapus kodefikasi ${item.kode} ${item.nama}?`)) return
     try {
       await api.kodefikasi.remove(item.id)
-      kodefikasiList = kodefikasiList.filter((k) => k.id !== item.id)
       toast.success('Kodefikasi dihapus.')
+      // Halaman terakhir yang habis mundur satu halaman.
+      if (kodPager.items.length === 1) kodPager.setPage(kodPager.page - 1)
+      await muatKodefikasi()
     } catch (err) {
       toast.error((err as { messageForUser?: string }).messageForUser ?? 'Gagal menghapus kodefikasi.')
     }
@@ -214,23 +253,13 @@
 
     saving = true
     try {
-      if (tab === 'skpd') {
-        const created = await api.master.createSkpd({
-          kode: skpdDraft.kode.trim(),
-          nama: skpdDraft.nama.trim(),
-          singkatan: skpdDraft.singkatan.trim(),
-          kepala: skpdDraft.kepala.trim(),
-          pengurusBarang: skpdDraft.pengurusBarang.trim(),
-          alamat: skpdDraft.alamat?.trim(),
-          telepon: skpdDraft.telepon?.trim(),
-        })
-        skpdList = [created, ...skpdList]
-      } else if (tab === 'lokasi') {
+      if (tab === 'lokasi') {
         const created = await api.master.createLocation({
           nama: locationDraft.nama.trim(),
           alamat: locationDraft.alamat.trim(),
           skpdNama: locationDraft.skpdNama,
           jenis: locationDraft.jenis,
+          unitId: locationDraft.unitId || undefined,
           ...(locationDraft.luas !== undefined ? { luas: Number(locationDraft.luas) } : {}),
           koordinat,
         })
@@ -240,36 +269,33 @@
           kode: fundingDraft.kode.trim(),
           nama: fundingDraft.nama.trim(),
           tahun: Number(fundingDraft.tahun),
-          pagu: Number(fundingDraft.pagu),
-          realisasi: Number(fundingDraft.realisasi),
+          jenis: fundingDraft.jenis,
+          pagu: berpagu(fundingDraft.jenis) ? Number(fundingDraft.pagu) : 0,
         })
         funding = [created, ...funding]
       } else if (tab === 'kodefikasi') {
         const isKodefikasiEdit = !!kodefikasiEdit
         if (isKodefikasiEdit && kodefikasiEdit) {
-          const updated = await api.kodefikasi.update(kodefikasiEdit.id, {
+          await api.kodefikasi.update(kodefikasiEdit.id, {
             kode: kodefikasiDraft.kode.trim(),
             nama: kodefikasiDraft.nama.trim(),
-            parentId: kodefikasiDraft.parentId,
+            parentId: kodefikasiDraft.parentId || null,
             uraian: (kodefikasiDraft.uraian ?? '').trim() || undefined,
             satuan: (kodefikasiDraft.satuan ?? '').trim() || undefined,
             aktif: kodefikasiDraft.aktif,
           })
-          kodefikasiList = kodefikasiList.map((item) =>
-            item.id === updated.id ? updated : item,
-          )
         } else {
-          const created = await api.kodefikasi.create({
+          await api.kodefikasi.create({
             kode: kodefikasiDraft.kode.trim(),
             nama: kodefikasiDraft.nama.trim(),
             level: kodefikasiDraft.level,
-            parentId: kodefikasiDraft.parentId,
+            parentId: kodefikasiDraft.parentId || null,
             uraian: (kodefikasiDraft.uraian ?? '').trim() || undefined,
             satuan: (kodefikasiDraft.satuan ?? '').trim() || undefined,
             aktif: kodefikasiDraft.aktif,
           })
-          kodefikasiList = [created, ...kodefikasiList]
         }
+        await muatKodefikasi()
       } else {
         return
       }
@@ -286,11 +312,8 @@
   }
 </script>
 
-{#if imporOpen && tab !== 'kodefikasi'}
-  <ImporModal jenis={tab} namaSkpd={skpdList.map((s) => s.nama)} onclose={() => (imporOpen = false)} onselesai={load} />
-{/if}
-{#if skpdDiubah}
-  <SkpdModal skpd={skpdDiubah} onclose={() => (skpdDiubah = null)} onselesai={load} />
+{#if imporOpen}
+  <ImporModal jenis={tab} rujukan={tab === 'skpd' ? unitList.map((u) => u.kode) : skpdList.map((s) => s.nama)} onclose={() => (imporOpen = false)} onselesai={() => (tab === 'kodefikasi' ? muatKodefikasi() : (organisasi?.muat(), load()))} />
 {/if}
 
 <PageHeader
@@ -299,11 +322,11 @@
   icon="database"
   breadcrumbs={[{ label: 'Beranda', href: '#/' }, { label: 'Master Data' }]}
 >
-  <button class="btn btn--sm" onclick={load} disabled={loading}>
+  <button class="btn btn--sm" onclick={() => (tab === 'kodefikasi' ? muatKodefikasi() : (organisasi?.muat(), load()))} disabled={loading || (tab === 'kodefikasi' && kodPager.loading)}>
     <Icon name="refresh" size={15} /> Muat ulang
   </button>
-  {#if canAdd && tab !== 'kodefikasi'}
-    <button class="btn btn--sm" onclick={() => (imporOpen = true)}>Impor CSV</button>
+  {#if canAdd}
+    <button class="btn btn--sm" onclick={() => (imporOpen = true)}>Impor Excel/CSV</button>
   {/if}
   {#if canAdd}
     <button class="btn btn--primary btn--sm" onclick={openCreate}>
@@ -366,92 +389,69 @@
   <div class="card__body" style="padding:12px 16px;border-bottom:1px solid var(--border)">
     <div class="row row--between gap-8 row--wrap">
       <div class="tabs" style="border:0;padding:0">
-        <button class="tab" class:is-active={tab === 'skpd'} onclick={() => (tab = 'skpd')}>SKPD</button>
-        <button class="tab" class:is-active={tab === 'lokasi'} onclick={() => (tab = 'lokasi')}>Lokasi</button>
-        <button class="tab" class:is-active={tab === 'dana'} onclick={() => (tab = 'dana')}>Sumber Dana</button>
-        <button class="tab" class:is-active={tab === 'kodefikasi'} onclick={() => (tab = 'kodefikasi')}>Kodefikasi Barang</button>
+        <button class="tab" class:is-active={tab === 'skpd'} onclick={() => { tab = 'skpd'; q = '' }}>Organisasi</button>
+        <button class="tab" class:is-active={tab === 'lokasi'} onclick={() => { tab = 'lokasi'; q = '' }}>Lokasi</button>
+        <button class="tab" class:is-active={tab === 'dana'} onclick={() => { tab = 'dana'; q = '' }}>Sumber Dana</button>
+        <button class="tab" class:is-active={tab === 'kodefikasi'} onclick={() => { tab = 'kodefikasi'; q = '' }}>Kodefikasi Barang</button>
       </div>
-      {#if tab !== 'kodefikasi'}
+      {#if tab === 'lokasi' || tab === 'dana'}
         <div class="input-group" style="max-width:300px">
           <Icon name="search" />
           <input class="input" placeholder="Cari data referensi…" aria-label="Cari data referensi" bind:value={q} />
         </div>
       {/if}
       {#if tab === 'kodefikasi'}
-        <div class="input-group" style="max-width:260px">
-          <Icon name="filter" />
-          <select aria-label="Saring level kodefikasi" class="select" style="width:100%" value={kodefikasiFilterLevel} onchange={(e) => (kodefikasiFilterLevel = e.currentTarget.value as KodefikasiLevel | '')}>
-            <option value="">Semua level</option>
+        <div class="row gap-8 row--wrap kod-filter">
+          <div class="input-group kod-filter__cari">
+            <Icon name="search" />
+            <input class="input" placeholder="Cari kode atau nama…" aria-label="Cari kode atau nama" bind:value={kodQ} />
+          </div>
+          <select class="select kod-filter__pilih" aria-label="Saring menurut tingkatan" value={kodLevel} onchange={(e) => ubahFilterKod(() => (kodLevel = e.currentTarget.value as KodefikasiLevel | ''))}>
+            <option value="">Semua tingkatan</option>
             {#each KODEFIKASI_LEVEL_ORDER as level (level)}
-              <option value={level}>{KODEFIKASI_LEVEL_LABEL[level as KodefikasiLevel]}</option>
+              <option value={level}>{KODEFIKASI_LEVEL_LABEL[level]}</option>
             {/each}
           </select>
-        </div>
-        <div class="input-group" style="max-width:300px">
-          <Icon name="search" />
-          <input class="input" placeholder="Cari kode/nama…" aria-label="Cari kode/nama" bind:value={q} />
+          <select class="select kod-filter__pilih" aria-label="Saring menurut status" value={kodStatus} onchange={(e) => ubahFilterKod(() => (kodStatus = e.currentTarget.value as '' | 'true' | 'false'))}>
+            <option value="">Semua status</option>
+            <option value="true">Aktif</option>
+            <option value="false">Nonaktif</option>
+          </select>
+          {#if kodFilterAktif}
+            <button class="btn btn--sm" type="button" onclick={resetFilterKod}>Reset filter</button>
+          {/if}
         </div>
       {/if}
     </div>
   </div>
 
-  {#if loading}
+  {#if tab === 'skpd'}
+    <OrganisasiMaster bind:this={organisasi} bolehUbah={canAdd} onberubah={load} />
+  {:else if loading}
     <div class="card__body">
       {#each Array(5) as _, i (i)}
         <div class="skeleton mb-8" style="height:34px"></div>
       {/each}
     </div>
-  {:else if tab === 'skpd'}
-    <div class="table-wrap">
-      <table class="table">
-        <thead>
-          <tr><th>Kode</th><th>Nama SKPD</th><th>Kepala</th><th>Pengurus Barang</th><th class="text-right">Jumlah Aset</th><th class="text-right">Nilai Aset</th><th>Status</th><th>Alamat kantor</th></tr>
-        </thead>
-        <tbody>
-          {#each filteredSkpd as item (item.id)}
-            <tr>
-              <td class="mono">{item.kode}</td>
-              <td>
-                <div class="primary">{item.nama}</div>
-                <div class="text-xs text-muted">{item.singkatan}</div>
-              </td>
-              <td><div class="truncate" style="max-width:190px">{item.kepala}</div></td>
-              <td><div class="truncate" style="max-width:170px">{item.pengurusBarang}</div></td>
-              <td class="text-right">{formatNumber(item.jumlahAset)}</td>
-              <td class="text-right nowrap">{formatRupiah(item.nilaiAset)}</td>
-              <td>
-                <span class="badge badge--{item.aktif ? 'success' : 'neutral'} badge--dot badge--sm">
-                  {item.aktif ? 'Aktif' : 'Nonaktif'}
-                </span>
-              </td>
-              <td>
-                <div class="truncate" style="max-width:220px">{item.alamat || 'Memakai alamat daerah'}</div>
-                {#if canAdd}
-                  <button class="btn btn--sm" onclick={() => (skpdDiubah = item)} aria-label="Ubah data kantor {item.nama}">Ubah</button>
-                {/if}
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-      {#if filteredSkpd.length === 0}
-        <div class="empty">
-          <div class="empty__title">Tidak ada SKPD yang cocok</div>
-          {#if canAdd}<button class="btn btn--primary" onclick={openCreate}>Tambah SKPD</button>{/if}
-        </div>
-      {/if}
-    </div>
   {:else if tab === 'lokasi'}
     <div class="table-wrap">
       <table class="table">
         <thead>
-          <tr><th>Nama Lokasi</th><th>SKPD</th><th>Jenis</th><th>Alamat</th><th>Koordinat</th><th class="text-right">Luas</th></tr>
+          <tr><th>Nama Lokasi</th><th>SKPD</th><th>Kuasa pengguna</th><th>Jenis</th><th>Alamat</th><th>Koordinat</th><th class="text-right">Luas</th></tr>
         </thead>
         <tbody>
           {#each filteredLocations as item (item.id)}
             <tr>
               <td class="primary">{item.nama}</td>
               <td><div class="truncate" style="max-width:200px">{item.skpdNama}</div></td>
+              <td>
+                {#if item.unitNama}
+                  <div>{item.unitNama}</div>
+                  <div class="mono text-xs text-muted nowrap">{item.kodeKuasa} / {item.kodeSubKuasa}</div>
+                {:else}
+                  <span class="text-xs text-muted">Langsung di bawah SKPD</span>
+                {/if}
+              </td>
               <td><span class="badge badge--outline badge--sm">{item.jenis}</span></td>
               <td><div class="truncate" style="max-width:280px">{item.alamat}</div></td>
               <td>
@@ -475,10 +475,16 @@
       {/if}
     </div>
   {:else if tab === 'dana'}
+    <div class="card__body">
+      <div class="note">
+        <Icon name="database" />
+        <span>Realisasi tidak diisi manual. Angkanya dijumlahkan dari nilai perolehan aset yang memakai sumber dana tersebut pada tahun yang sama, di luar biaya pemeliharaan. Angka ini belum dicocokkan dengan Laporan Realisasi Anggaran dari sistem keuangan.</span>
+      </div>
+    </div>
     <div class="table-wrap">
       <table class="table">
         <thead>
-          <tr><th>Kode</th><th>Sumber Dana</th><th>Tahun</th><th class="text-right">Pagu</th><th class="text-right">Realisasi</th><th style="width:180px">Serapan</th></tr>
+          <tr><th>Kode</th><th>Sumber Dana</th><th>Cara perolehan</th><th>Tahun</th><th class="text-right">Pagu</th><th class="text-right">Realisasi</th><th style="width:180px">Serapan</th></tr>
         </thead>
         <tbody>
           {#each filteredFunding as item (item.id)}
@@ -486,16 +492,21 @@
             <tr>
               <td class="mono">{item.kode}</td>
               <td class="primary">{item.nama}</td>
+              <td>{CARA_PEROLEHAN_LABEL[item.jenis]}</td>
               <td>{item.tahun}</td>
-              <td class="text-right nowrap">{formatRupiah(item.pagu)}</td>
+              <td class="text-right nowrap">{berpagu(item.jenis) ? formatRupiah(item.pagu) : 'Tanpa pagu'}</td>
               <td class="text-right nowrap">{formatRupiah(item.realisasi)}</td>
               <td>
-                <div class="row gap-8">
-                  <div class="progress progress--sm grow">
-                    <div class="progress__bar" class:progress__bar--success={pct >= 80} style="width:{Math.min(100, pct)}%"></div>
+                {#if berpagu(item.jenis)}
+                  <div class="row gap-8">
+                    <div class="progress progress--sm grow">
+                      <div class="progress__bar" class:progress__bar--success={pct >= 80} style="width:{Math.min(100, pct)}%"></div>
+                    </div>
+                    <span class="text-xs nowrap">{formatPercent(pct)}</span>
                   </div>
-                  <span class="text-xs nowrap">{formatPercent(pct)}</span>
-                </div>
+                {:else}
+                  <span class="text-xs text-muted">-</span>
+                {/if}
               </td>
             </tr>
           {/each}
@@ -517,7 +528,13 @@
           Akun, Kelompok, Jenis, Objek, Rincian Objek, Sub Rincian Objek, dan Sub-sub Rincian Objek.
         </span>
       </div>
-      <div class="table-wrap">
+      {#if kodPager.error}
+        <div class="note note--danger mb-16" role="alert">
+          <Icon name="alert" /><div class="grow">{kodPager.error}</div>
+          <button class="btn btn--sm" onclick={muatKodefikasi}>Coba lagi</button>
+        </div>
+      {/if}
+      <div class="table-wrap" aria-busy={kodPager.loading}>
         <table class="table">
           <thead>
             <tr>
@@ -527,11 +544,11 @@
               <th>Induk</th>
               <th class="text-center">Satuan</th>
               <th class="text-center">Status</th>
-              <th class="text-right">Aksi</th>
+              {#if canAdd}<th class="text-right">Aksi</th>{/if}
             </tr>
           </thead>
-          <tbody>
-            {#each filteredKodefikasi as item (item.id)}
+          <tbody class:is-memuat={kodPager.loading}>
+            {#each kodPager.items as item (item.id)}
               <tr>
                 <td class="mono primary">{item.kode}</td>
                 <td class="truncate" style="max-width:260px">{item.nama}</td>
@@ -539,14 +556,12 @@
                   <span class="badge badge--outline badge--sm">{KODEFIKASI_LEVEL_LABEL[item.level]}</span>
                 </td>
                 <td class="truncate" style="max-width:200px">
-                  {#if item.parentId}
-                    {@const parent = getParent(item.parentId)}
-                    {#if parent}
-                      <span class="mono text-xs">{parent.kode}</span>
-                      <div class="text-xs text-muted">{parent.nama}</div>
-                    {/if}
+                  {#if item.parentKode}
+                    <span class="mono text-xs">{item.parentKode}</span>
+                    <div class="text-xs text-muted">{item.parentNama}</div>
+                  {:else}
+                    <span class="text-xs text-muted">(root)</span>
                   {/if}
-                  {#if !item.parentId}<span class="text-xs text-muted">(root)</span>{/if}
                 </td>
                 <td class="text-center">
                   {#if item.satuan}<span class="badge badge--outline badge--sm">{item.satuan}</span>{:else}<span class="text-xs text-muted">-</span>{/if}
@@ -556,28 +571,47 @@
                     {item.aktif ? 'Aktif' : 'Nonaktif'}
                   </span>
                 </td>
-                <td class="text-right">
-                  <div class="cell-actions">
-                    <button class="btn btn--soft btn--icon btn--sm" onclick={() => openEdit(item)} aria-label="Ubah {item.nama}" title="Ubah" type="button">
-                      <Icon name="edit" size={14} />
-                    </button>
-                    <button class="btn btn--danger-ghost btn--icon btn--sm" onclick={() => hapusKodefikasi(item)} aria-label="Hapus {item.nama}" title="Hapus" type="button">
-                      <Icon name="trash" size={14} />
-                    </button>
-                  </div>
-                </td>
+                {#if canAdd}
+                  <td class="text-right">
+                    <div class="cell-actions">
+                      <button class="btn btn--soft btn--icon btn--sm" onclick={() => openEdit(item)} aria-label="Ubah {item.nama}" title="Ubah" type="button">
+                        <Icon name="edit" size={14} />
+                      </button>
+                      <button class="btn btn--danger-ghost btn--icon btn--sm" onclick={() => hapusKodefikasi(item)} aria-label="Hapus {item.nama}" title="Hapus" type="button">
+                        <Icon name="trash" size={14} />
+                      </button>
+                    </div>
+                  </td>
+                {/if}
               </tr>
             {/each}
           </tbody>
         </table>
       </div>
-      {#if filteredKodefikasi.length === 0}
+      {#if kodPager.loading && kodPager.items.length === 0}
+        {#each Array(5) as _, i (i)}
+          <div class="skeleton mb-8" style="height:34px"></div>
+        {/each}
+      {:else if !kodPager.loading && kodPager.items.length === 0 && !kodPager.error}
         <div class="empty">
-          <div class="empty__title">Tidak ada kodefikasi barang</div>
-          {#if canAdd}<button class="btn btn--primary" onclick={openCreate}>Tambah kodefikasi</button>{/if}
+          <div class="empty__title">{kodFilterAktif ? 'Tidak ada kodefikasi yang cocok dengan filter' : 'Belum ada kodefikasi barang'}</div>
+          {#if kodFilterAktif}
+            <button class="btn" onclick={resetFilterKod}>Reset filter</button>
+          {:else if canAdd}
+            <button class="btn btn--primary" onclick={openCreate}>Tambah kodefikasi</button>
+          {/if}
         </div>
       {/if}
-      </div> <!-- card__body -->
+      {#if kodPager.total > 0}
+        <Pagination
+          page={kodPager.page}
+          size={kodPager.size}
+          total={kodPager.total}
+          onchange={(n) => kodPager.setPage(n)}
+          onsize={(n) => kodPager.setSize(n)}
+        />
+      {/if}
+    </div>
   {/if}
 </div>
 
@@ -588,36 +622,7 @@
   onclose={closeCreate}
 >
   <form id="master-data-create" class="master-form" onsubmit={submitCreate}>
-    {#if tab === 'skpd'}
-      <div class="field">
-        <label class="field__label" for="master-skpd-code">Kode SKPD <span class="req">*</span></label>
-        <input id="master-skpd-code" class="input" bind:value={skpdDraft.kode} required maxlength="30" autocomplete="off" />
-      </div>
-      <div class="field">
-        <label class="field__label" for="master-skpd-name">Nama SKPD <span class="req">*</span></label>
-        <input id="master-skpd-name" class="input" bind:value={skpdDraft.nama} required maxlength="160" autocomplete="organization" />
-      </div>
-      <div class="field">
-        <label class="field__label" for="master-skpd-short">Singkatan <span class="req">*</span></label>
-        <input id="master-skpd-short" class="input" bind:value={skpdDraft.singkatan} required maxlength="30" autocomplete="off" />
-      </div>
-      <div class="field">
-        <label class="field__label" for="master-skpd-head">Kepala SKPD <span class="req">*</span></label>
-        <input id="master-skpd-head" class="input" bind:value={skpdDraft.kepala} required maxlength="120" autocomplete="name" />
-      </div>
-      <div class="field">
-        <label class="field__label" for="master-skpd-manager">Pengurus Barang <span class="req">*</span></label>
-        <input id="master-skpd-manager" class="input" bind:value={skpdDraft.pengurusBarang} required maxlength="120" autocomplete="name" />
-      </div>
-      <div class="field">
-        <label class="field__label" for="master-skpd-address">Alamat kantor</label>
-        <input id="master-skpd-address" class="input" bind:value={skpdDraft.alamat} maxlength="200" />
-      </div>
-      <div class="field">
-        <label class="field__label" for="master-skpd-phone">Telepon</label>
-        <input id="master-skpd-phone" class="input" type="tel" bind:value={skpdDraft.telepon} maxlength="40" />
-      </div>
-    {:else if tab === 'lokasi'}
+    {#if tab === 'lokasi'}
       <div class="field">
         <label class="field__label" for="master-location-name">Nama lokasi <span class="req">*</span></label>
         <input id="master-location-name" class="input" bind:value={locationDraft.nama} required maxlength="120" autocomplete="off" />
@@ -645,6 +650,14 @@
       <div class="field">
         <label class="field__label" for="master-location-address">Alamat <span class="req">*</span></label>
         <input id="master-location-address" class="input" bind:value={locationDraft.alamat} required maxlength="240" autocomplete="street-address" />
+      </div>
+      <div class="field">
+        <label class="field__label" for="master-location-unit">Kuasa / sub kuasa pengguna</label>
+        <select id="master-location-unit" class="select" value={locationDraft.unitId ?? ''} onchange={(e) => (locationDraft.unitId = e.currentTarget.value || undefined)}>
+          <option value="">Langsung di bawah SKPD</option>
+          {#each unitLokasi as u (u.id)}<option value={u.id}>{u.kode} · {u.nama}</option>{/each}
+        </select>
+        <span class="field__hint">Menentukan kode lokasi pada kode register. Unit dikelola di tab Organisasi.</span>
       </div>
       <div class="field">
         <label class="field__label" for="master-location-area">Luas (m²)</label>
@@ -682,17 +695,26 @@
         <input id="master-funding-name" class="input" bind:value={fundingDraft.nama} required maxlength="120" autocomplete="off" />
       </div>
       <div class="field">
+        <label class="field__label" for="master-funding-type">Cara perolehan <span class="req">*</span></label>
+        <select id="master-funding-type" class="select" bind:value={fundingDraft.jenis}>
+          {#each Object.entries(CARA_PEROLEHAN_LABEL) as [value, label] (value)}
+            <option {value}>{label}</option>
+          {/each}
+        </select>
+      </div>
+      <div class="field">
         <label class="field__label" for="master-funding-year">Tahun anggaran <span class="req">*</span></label>
         <input id="master-funding-year" class="input" type="number" min="2000" max="2100" step="1" bind:value={fundingDraft.tahun} required />
       </div>
-      <div class="field">
-        <label class="field__label" for="master-funding-budget">Pagu (rupiah) <span class="req">*</span></label>
-        <input id="master-funding-budget" class="input" type="number" min="0" step="1" bind:value={fundingDraft.pagu} required />
-      </div>
-      <div class="field">
-        <label class="field__label" for="master-funding-realization">Realisasi (rupiah) <span class="req">*</span></label>
-        <input id="master-funding-realization" class="input" type="number" min="0" step="1" bind:value={fundingDraft.realisasi} required />
-      </div>
+      {#if berpagu(fundingDraft.jenis)}
+        <div class="field">
+          <label class="field__label" for="master-funding-budget">Pagu (rupiah) <span class="req">*</span></label>
+          <CurrencyInput id="master-funding-budget" bind:value={fundingDraft.pagu} required />
+        </div>
+      {/if}
+      <p class="field__hint span-2">
+        {berpagu(fundingDraft.jenis) ? '' : 'Sumber ini tidak dianggarkan, jadi tidak memakai pagu. '}Realisasi dihitung otomatis dari aset yang dicatat.
+      </p>
     {:else if tab === 'kodefikasi'}
       <div class="field span-2">
         <label class="field__label" for="kodefikasi-kode">Kode Rekening <span class="req">*</span></label>
@@ -719,25 +741,53 @@
       </div>
       <div class="field">
         <label class="field__label" for="kodefikasi-level">Tingkatan <span class="req">*</span></label>
-        <select id="kodefikasi-level" class="select" bind:value={kodefikasiDraft.level} required>
+        <select
+          id="kodefikasi-level"
+          class="select"
+          value={kodefikasiDraft.level}
+          required
+          disabled={!!kodefikasiEdit}
+          onchange={(e) => { kodefikasiDraft.level = e.currentTarget.value as KodefikasiLevel; kodefikasiDraft.parentId = null; indukQ = '' }}
+        >
           {#each KODEFIKASI_LEVEL_ORDER as level (level)}
             <option value={level}>{KODEFIKASI_LEVEL_LABEL[level as KodefikasiLevel]}</option>
           {/each}
         </select>
       </div>
       <div class="field">
-        <label class="field__label" for="kodefikasi-parent">Induk (Parent) <span class="field__hint" style="font-weight:normal">kosongkan untuk root</span></label>
-        <select id="kodefikasi-parent" class="select" bind:value={kodefikasiDraft.parentId}>
-          <option value="">Root (tidak memiliki induk)</option>
-          {#each validParents as parent (parent.id)}
-            {#if parent.id !== kodefikasiEdit?.id}
-              <option value={parent.id}>{parent.kode} · {parent.nama}</option>
-            {/if}
-          {/each}
-        </select>
-        <span class="field__hint">
-          Pilih induk sesuai tingkatan yang dipilih. Maksimal 7 tingkatan (Akun → Kelompok → Jenis → Objek → Rincian Objek → Sub Rincian Objek → Sub-sub Rincian Objek).
-        </span>
+        <label class="field__label" for="kodefikasi-parent">
+          Induk {#if levelInduk}<span class="req">*</span>{/if}
+        </label>
+        {#if levelInduk}
+          <input
+            class="input mb-4"
+            aria-label="Cari induk menurut kode atau nama"
+            placeholder="Cari induk (kode atau nama)…"
+            bind:value={indukQ}
+            autocomplete="off"
+          />
+          <select
+            id="kodefikasi-parent"
+            class="select"
+            required
+            value={kodefikasiDraft.parentId ?? ''}
+            onchange={(e) => (kodefikasiDraft.parentId = e.currentTarget.value || null)}
+          >
+            <option value="" disabled>Pilih induk ({KODEFIKASI_LEVEL_LABEL[levelInduk]})</option>
+            {#each opsiInduk as parent (parent.id)}
+              {#if parent.id !== kodefikasiEdit?.id}
+                <option value={parent.id}>{parent.kode} · {parent.nama}</option>
+              {/if}
+            {/each}
+          </select>
+          <span class="field__hint">
+            Induk bertingkat {KODEFIKASI_LEVEL_LABEL[levelInduk]}. {opsiInduk.length >= 50 ? 'Menampilkan 50 teratas, persempit dengan pencarian.' : `${opsiInduk.length} induk ditemukan.`}
+          </span>
+        {:else}
+          <select id="kodefikasi-parent" class="select" disabled>
+            <option>Tidak ada (level Akun adalah akar)</option>
+          </select>
+        {/if}
       </div>
       <div class="field">
         <label class="field__label" for="kodefikasi-satuan">Satuan</label>
@@ -770,11 +820,15 @@
 <div class="permendagri-note mt-16">
   <Icon name="shield" size={16} />
   <span>
-    Penambahan SKPD, lokasi, dan sumber dana tersedia untuk Admin BMD dan Super Admin. Kodefikasi KIB mengikuti referensi resmi dan tidak dapat ditambah dari layar ini.
+    Penambahan dan impor SKPD, lokasi, sumber dana, dan kodefikasi barang tersedia untuk Admin BMD dan Super Admin.
   </span>
 </div>
 
 <style>
+  .kod-filter { flex: 1; justify-content: flex-end; min-width: 0; }
+  .kod-filter__cari { flex: 1 1 220px; max-width: 300px; }
+  .kod-filter__pilih { flex: 0 1 180px; min-height: 36px; }
+  .is-memuat { opacity: 0.55; transition: opacity 150ms; }
   .master-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
   .master-form :global(.input), .master-form :global(.select) { min-height: 44px; height: 44px; }
   .master-form .note { grid-column: 1 / -1; }

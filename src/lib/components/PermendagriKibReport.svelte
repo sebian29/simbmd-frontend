@@ -1,9 +1,11 @@
 <script lang="ts">
   import type { Asset, AssetMutation, Skpd } from '$lib/types'
   import { KIB_REF, KONDISI_LABEL, STATUS_LABEL, CARA_PEROLEHAN_LABEL } from '$lib/types'
-  import { formatRupiah, formatDate, formatDateTime, formatNumber, terbilang } from '$lib/utils/format'
+  import { formatRupiah, formatDate, formatDateTime, terbilang } from '$lib/utils/format'
 
   import { instansi } from '$lib/stores/instansi.svelte'
+  import { rincianTerisi } from '$lib/aset-field'
+  import { MUTASI_LABEL } from '$lib/utils/laporan'
   import { TINGKAT_LABEL } from '$lib/setup'
   import KopSurat from './KopSurat.svelte'
 
@@ -110,12 +112,12 @@
           <th>Spesifikasi Teknis / Merek</th>
           <td colspan="3">{asset.spesifikasi || '-'}</td>
         </tr>
-        {#if asset.luas}
+        {#each rincianTerisi(asset) as [label, nilai] (label)}
           <tr>
-            <th>Luas / Dimensi Fisik</th>
-            <td colspan="3">{formatNumber(asset.luas)} {asset.satuanLuas || 'm²'}</td>
+            <th>{label}</th>
+            <td colspan="3">{nilai}</td>
           </tr>
-        {/if}
+        {/each}
       </tbody>
     </table>
 
@@ -219,7 +221,7 @@
             <tr>
               <td class="text-center">{idx + 1}</td>
               <td>{formatDate(m.tanggal, 'short')}</td>
-              <td><strong>{m.jenis}</strong></td>
+              <td><strong>{MUTASI_LABEL[m.jenis] ?? m.jenis}</strong></td>
               <td>{m.keterangan}</td>
               <td>{m.oleh}</td>
             </tr>
@@ -521,4 +523,5 @@
       background: #fdf6ec !important;
     }
   }
+  td.mono { overflow-wrap: anywhere; }
 </style>

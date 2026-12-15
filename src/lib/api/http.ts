@@ -40,6 +40,8 @@ export interface RequestOptions {
   timeout?: number
   /** Jangan buka envelope { data: ... }. */
   raw?: boolean
+  /** Kembalikan isi respons sukses sebagai Blob (unduhan berkas). */
+  blob?: boolean
   _retried?: boolean
 }
 
@@ -205,6 +207,8 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     const alasan = await parseBody(response.clone())
     hooks.onUnauthorized(toApiError(401, alasan).code)
   }
+
+  if (options.blob && response.ok) return (await response.blob()) as T
 
   const payload = await parseBody(response)
 

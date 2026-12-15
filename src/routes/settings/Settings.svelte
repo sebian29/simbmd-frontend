@@ -1,12 +1,12 @@
 <script lang="ts">
   import IdentitasInstansi from '$lib/components/IdentitasInstansi.svelte'
-  import MatriksPemeliharaan from '$lib/components/MatriksPemeliharaan.svelte'
-  import { KIB_PEMELIHARAAN, galatMatriks, matriksBawaan } from '$lib/pemeliharaan'
-  import { DEFAULT_KOMPTABILITAS_CONFIG } from '$lib/utils/komptabilitas'
+  import TampilanLoginConfig from '$lib/components/TampilanLoginConfig.svelte'
+  import AturanUmurEkonomis from '$lib/components/AturanUmurEkonomis.svelte'
   import { canAddMasterData } from '$lib/master-data-permissions'
-  import type { KomptabilitasConfig } from '$lib/types'
-  import { onMount } from 'svelte'
-  import { config } from '$lib/config'
+  import { config, runtime } from '$lib/config'
+  import { VERSI } from '$lib/bantuan'
+  import Modal from '$lib/components/Modal.svelte'
+  import { instansi } from '$lib/stores/instansi.svelte'
   import { api } from '$lib/api'
   import { auth } from '$lib/stores/auth.svelte'
   import { theme } from '$lib/stores/theme.svelte'
@@ -18,15 +18,26 @@
 
   let testing = $state(false)
   let testResult = $state<{ ok: boolean; ms: number; message: string; detail?: string } | null>(null)
-  let savingKomptabilitas = $state(false)
-  let komptabilitasConfig = $state({
-    ambangNilai: 1_000_000,
-    pemeliharaanMatriks: matriksBawaan(),
-    aturan: { ...DEFAULT_KOMPTABILITAS_CONFIG.aturan },
-  })
   const bolehUbah = $derived(canAddMasterData(auth.user?.role))
-  const matriksValid = $derived(KIB_PEMELIHARAAN.every((kib) => !galatMatriks(komptabilitasConfig.pemeliharaanMatriks[kib])))
-  let komptabilitasLoaded = $state(false)
+  let konfirmasiKosong = $state(false)
+  let mengosongkan = $state(false)
+
+  const kosongkanDatabase = async () => {
+    mengosongkan = true
+    try {
+      await api.settings.kosongkanData()
+      runtime.dataDikosongkan = true
+      localStorage.removeItem(config.storageKeys.setupDraft)
+      konfirmasiKosong = false
+      toast.success('Database dikosongkan. Lakukan setup awal kembali.')
+      // Status setup yang baru membuat penjaga rute membuang sesi dan membuka wizard.
+      await instansi.muat()
+    } catch (err) {
+      toast.error((err as { messageForUser?: string }).messageForUser ?? 'Database gagal dikosongkan.')
+    } finally {
+      mengosongkan = false
+    }
+  }
 
   const envSnippet = `# .env.local
 VITE_API_BASE_URL=${config.apiBaseUrl || 'http://localhost:8080'}
@@ -100,6 +111,8 @@ class WebConfig implements WebMvcConfigurer {
   const endpoints = [
     { method: 'GET', path: '/health', desc: 'Kesehatan backend (uptime, versi, database, mode)' },
     { method: 'GET', path: '/meta', desc: 'Meta aplikasi (nama, tahun anggaran, waktu server)' },
+    { method: 'GET', path: '/settings/login', desc: 'Logo, latar, dan teks halaman login (tanpa token)' },
+    { method: 'PUT', path: '/settings/login', desc: 'Simpan tampilan halaman login (Super Admin, Admin BMD)' },
     { method: 'POST', path: '/auth/login', desc: 'Autentikasi, mengembalikan access & refresh token' },
     { method: 'POST', path: '/auth/refresh', desc: 'Perbarui access token' },
     { method: 'GET', path: '/auth/me', desc: 'Profil pengguna aktif' },
@@ -119,18 +132,26 @@ class WebConfig implements WebMvcConfigurer {
     { method: 'GET', path: '/maintenances', desc: 'Daftar pemeliharaan' },
     { method: 'GET', path: '/disposals', desc: 'Daftar penghapusan' },
     { method: 'GET', path: '/inventory/rooms', desc: 'Kartu inventaris ruangan' },
+    { method: 'GET', path: '/inventory/rooms/{id}', desc: 'Detail KIR per ruangan' },
     { method: 'GET', path: '/inventory/opname', desc: 'Sesi opname fisik' },
+    { method: 'POST', path: '/inventory/opname', desc: 'Buat sesi opname' },
+    { method: 'PUT', path: '/inventory/opname/{id}/items/{assetId}', desc: 'Catat hasil pemeriksaan barang' },
+    { method: 'POST', path: '/inventory/opname/{id}/selesai', desc: 'Selesaikan opname dan terapkan hasil' },
     { method: 'GET', path: '/master/skpd', desc: 'Referensi SKPD' },
     { method: 'GET', path: '/master/locations', desc: 'Referensi lokasi aset' },
     { method: 'GET', path: '/master/funding-sources', desc: 'Referensi sumber dana' },
     { method: 'GET', path: '/master/kib', desc: 'Referensi KIB (Klasifikasi Fisik)' },
-    { method: 'GET', path: '/master/komptabilitas', desc: 'Konfigurasi komptabilitas aset' },
+    { method: 'GET', path: '/master/komptabilitas', desc: 'Ambang, aturan per KIB, dan matriks pemeliharaan' },
     { method: 'PUT', path: '/master/komptabilitas', desc: 'Perbarui konfigurasi komptabilitas' },
     { method: 'GET', path: '/kodefikasi-barang', desc: 'Daftar kodefikasi barang (Permendagri 108/2016)' },
     { method: 'GET', path: '/kodefikasi-barang/tree', desc: 'Pohon hierarki kodefikasi barang' },
+    { method: 'GET', path: '/master/umur-ekonomis', desc: 'Aturan umur ekonomis per kodefikasi beserta proses hitung ulang terakhir' },
+    { method: 'PUT', path: '/master/umur-ekonomis', desc: 'Simpan aturan umur ekonomis; memulai hitung ulang penyusutan di latar belakang' },
+    { method: 'GET', path: '/master/umur-ekonomis/proses', desc: 'Progres hitung ulang penyusutan (persen dan estimasi selesai)' },
     { method: 'GET', path: '/kodefikasi-barang/levels', desc: 'Daftar tingkatan kodefikasi' },
     { method: 'GET', path: '/kodefikasi-barang/{id}', desc: 'Detail kodefikasi barang' },
     { method: 'POST', path: '/kodefikasi-barang', desc: 'Tambah kodefikasi barang' },
+    { method: 'POST', path: '/kodefikasi-barang/import', desc: 'Impor kodefikasi dari Excel/CSV per batch; baris bermasalah dilaporkan' },
     { method: 'PUT', path: '/kodefikasi-barang/{id}', desc: 'Ubah kodefikasi barang' },
     { method: 'DELETE', path: '/kodefikasi-barang/{id}', desc: 'Hapus kodefikasi barang' },
     { method: 'GET', path: '/users', desc: 'Daftar pengguna' },
@@ -191,39 +212,6 @@ class WebConfig implements WebMvcConfigurer {
     router.navigate('/login', { replace: true })
     toast.info('Sesi dan preferensi lokal dibersihkan.')
   }
-
-  const saveKomptabilitas = async (event: SubmitEvent) => {
-    event.preventDefault()
-    if (!bolehUbah || !matriksValid) return
-    savingKomptabilitas = true
-    try {
-      await api.master.saveKomptabilitas({
-        ambangNilai: komptabilitasConfig.ambangNilai,
-        aturan: { ...komptabilitasConfig.aturan },
-        pemeliharaanMatriks: $state.snapshot(komptabilitasConfig.pemeliharaanMatriks),
-      })
-      toast.success('Konfigurasi komptabilitas & pemeliharaan berhasil disimpan.')
-    } catch (err) {
-      toast.error((err as { messageForUser?: string }).messageForUser ?? 'Gagal menyimpan konfigurasi.')
-    } finally {
-      savingKomptabilitas = false
-    }
-  }
-
-  onMount(async () => {
-    try {
-      const cfg = await api.master.komptabilitas()
-      kompatabilitasConfigLoaded(cfg)
-    } catch {
-      /* gunakan default */
-    }
-  })
-
-  const kompatabilitasConfigLoaded = (cfg: KomptabilitasConfig) => {
-    komptabilitasConfig.ambangNilai = cfg.ambangNilai
-    komptabilitasConfig.aturan = { ...cfg.aturan }
-    komptabilitasConfig.pemeliharaanMatriks = structuredClone(cfg.pemeliharaanMatriks)
-  }
 </script>
 
 <PageHeader
@@ -239,6 +227,7 @@ class WebConfig implements WebMvcConfigurer {
 
 {#if auth.hasRole('SUPER_ADMIN', 'ADMIN_BMD')}
   <IdentitasInstansi />
+  <TampilanLoginConfig />
 {/if}
 
 <div class="dash-grid dash-grid--equal mb-16">
@@ -355,37 +344,7 @@ class WebConfig implements WebMvcConfigurer {
   </div>
 </div>
 
-<div class="card mb-16">
-  <div class="card__head">
-    <div>
-      <div class="card__title">Matriks Perhitungan Pemeliharaan</div>
-      <div class="card__sub">Ambang komptabilitas dan tambahan masa manfaat saat pemeliharaan selesai</div>
-    </div>
-  </div>
-  <div class="card__body">
-    <form onsubmit={saveKomptabilitas} novalidate>
-      <div class="form-grid">
-        <div class="field">
-          <label class="field__label" for="cfg-ambang-nilai">Ambang Nilai Komptabilitas (Rp)</label>
-          <input id="cfg-ambang-nilai" type="number" min="0" class="input" bind:value={komptabilitasConfig.ambangNilai} required />
-          <span class="field__hint">Nilai perolehan yang menentukan aset dikategorikan intrakomptabel atau ekstrakomptabel.</span>
-        </div>
-      </div>
-      <h3 class="section-title mt-16">Tambahan masa manfaat per golongan KIB</h3>
-      <p class="text-sm text-muted mb-16">
-        Saat pemeliharaan selesai, biayanya menambah nilai aset. Angka awal matriks hanya contoh; isi sesuai kebijakan akuntansi daerah.
-      </p>
-      <MatriksPemeliharaan bind:matriks={komptabilitasConfig.pemeliharaanMatriks} disabled={!bolehUbah} />
-      {#if !matriksValid}<p class="field__error mt-8">Ada golongan dengan matriks belum valid, lihat daftar Golongan KIB.</p>{/if}
-      {#if !bolehUbah}<p class="text-sm mt-8">Perubahan memerlukan peran Admin BMD.</p>{/if}
-      <div class="row gap-8" style="margin-top:12px">
-        <button class="btn btn--primary" type="submit" disabled={savingKomptabilitas || !bolehUbah || !matriksValid}>
-          <Icon name="check" size={15} /> {savingKomptabilitas ? 'Menyimpan…' : 'Simpan Konfigurasi'}
-        </button>
-      </div>
-    </form>
-  </div>
-</div>
+<AturanUmurEkonomis {bolehUbah} />
 
 <div class="card mb-16">
   <div class="card__head">
@@ -467,8 +426,44 @@ class WebConfig implements WebMvcConfigurer {
         <Icon name="refresh" size={15} /> Reset sesi &amp; preferensi
       </button>
       <div class="text-xs text-muted mt-16">
-        Versi aplikasi 1.0.0 · build {config.build.mode} · {config.build.dev ? 'development' : 'production'}
+        Versi aplikasi {VERSI} · build {config.build.mode} · {config.build.dev ? 'development' : 'production'}
       </div>
     </div>
   </div>
 </div>
+
+{#if auth.user?.role === 'SUPER_ADMIN'}
+  <section class="card mt-16 bahaya" aria-labelledby="judul-kosongkan">
+    <div class="card__head">
+      <div>
+        <h2 class="card__title" id="judul-kosongkan">Kosongkan Database</h2>
+        <div class="card__sub">Hanya Super Admin. Tindakan ini tidak dapat dibatalkan.</div>
+      </div>
+    </div>
+    <div class="card__body row row--between row--wrap gap-12">
+      <p class="bahaya__teks">Menghapus seluruh data dan akun, lalu membuka kembali setup awal aplikasi.</p>
+      <button class="btn btn--danger" onclick={() => (konfirmasiKosong = true)}>
+        <Icon name="trash" size={15} /> Kosongkan database
+      </button>
+    </div>
+  </section>
+{/if}
+
+<Modal open={konfirmasiKosong} title="Kosongkan database?" onclose={() => !mengosongkan && (konfirmasiKosong = false)}>
+  <div class="note note--danger mb-16">
+    <Icon name="alert" /><span>Data yang dihapus tidak dapat dikembalikan.</span>
+  </div>
+  <p>Yang dihapus: aset dan dokumennya, master organisasi, lokasi, sumber dana, semua transaksi, identitas instansi, dan semua akun termasuk akun Anda.</p>
+  <p class="mt-8">Kodefikasi barang tetap ada. Setup awal akan meminta kode aktivasi.</p>
+  {#snippet footer()}
+    <button class="btn" type="button" disabled={mengosongkan} onclick={() => (konfirmasiKosong = false)}>Tidak, batal</button>
+    <button class="btn btn--danger" type="button" disabled={mengosongkan} onclick={kosongkanDatabase}>
+      {mengosongkan ? 'Mengosongkan…' : 'Ya, kosongkan database'}
+    </button>
+  {/snippet}
+</Modal>
+
+<style>
+  .bahaya { border-color: var(--danger); }
+  .bahaya__teks { margin: 0; }
+</style>

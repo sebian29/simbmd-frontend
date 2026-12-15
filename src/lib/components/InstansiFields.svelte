@@ -44,6 +44,18 @@
     <input id="{id}-provinsi" class="input" bind:value={profil.provinsi} />
   </div>
   <div class="field">
+    <label class="field__label" for="{id}-kode-prov">Kode provinsi <span class="req">*</span></label>
+    <input id="{id}-kode-prov" class="input mono" inputmode="numeric" maxlength="2" bind:value={profil.kodeProvinsi} />
+    <span class="field__hint">2 digit kode wilayah. Dipakai pada kode register barang.</span>
+  </div>
+  {#if profil.tingkat !== 'PROVINSI'}
+    <div class="field">
+      <label class="field__label" for="{id}-kode-kab">Kode {TINGKAT_LABEL[profil.tingkat].toLowerCase()} <span class="req">*</span></label>
+      <input id="{id}-kode-kab" class="input mono" inputmode="numeric" maxlength="2" bind:value={profil.kodeKabKota} />
+      <span class="field__hint">2 digit kode wilayah.</span>
+    </div>
+  {/if}
+  <div class="field">
     <label class="field__label" for="{id}-ibukota">Ibu kota <span class="req">*</span></label>
     <input id="{id}-ibukota" class="input" bind:value={profil.ibuKota} />
     <span class="field__hint">Dipakai sebagai tempat pada tanda tangan laporan.</span>

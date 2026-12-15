@@ -38,6 +38,8 @@ const prefix = '/' + trimSlash((env.VITE_API_PREFIX ?? '/api/v1').replace(/^\/+/
 export const runtime = {
   instansi: null as string | null,
   tahunAnggaran: null as number | null,
+  /** Database dikosongkan pada sesi ini, sehingga akun demo sudah tidak ada. */
+  dataDikosongkan: false,
   instansiBawaan: env.VITE_APP_INSTANSI || 'Pemerintah Daerah',
 }
 

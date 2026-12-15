@@ -2,12 +2,16 @@
  * Mock API: mensimulasikan kontrak REST backend Spring Boot.
  * Aktif hanya ketika VITE_USE_MOCK=true.
  */
+import { galatPemanfaatan, galatPengadaan, halanganPemanfaatan, rkbmdTersedia } from '$lib/pengajuan'
+import { bulatSen } from '$lib/utils/format'
 import { config } from '$lib/config'
 import type {
   Asset,
   AssetDocument,
   AssetMutation,
   AuthUser,
+  DashboardAlert,
+  DashboardSummary,
   UserCreate,
   UserMutation,
   UserRole,
@@ -24,8 +28,10 @@ import type {
   NilaiKomponen,
   Page,
   Procurement,
+  RingkasanModul,
+  ProcurementCreate,
+  UtilizationCreate,
   RkbmdItem,
-  SkpdCreate,
   Utilization,
   WorkflowAction,
   WorkflowHistoryEntry,
@@ -33,21 +39,14 @@ import type {
   WorkflowModule,
   WorkflowStatus,
   WorkflowSummary,
-  KodefikasiBarang,
-  KodefikasiBarangCreate,
-  KodefikasiBarangUpdate,
-  KodefikasiImportResult,
-  KodefikasiBarangTree,
-  KodefikasiLevel,
-  TutupBuku,
-  TutupBukuAksi,
-  TutupBukuPosisi,
+  OpnameSession,
+  PersetujuanAksi,
   Reklasifikasi,
   ReklasifikasiCreate,
   ReklasifikasiPosisi,
 } from '$lib/types'
-import { PREFIX_ASET_LAIN, SEBAB_REKLASIFIKASI, kibDariKode, posAset, tujuanSah } from '$lib/reklasifikasi'
-import { KIB_MASSAL, KIB_REF, MAKS_JUMLAH_ASET, NILAI_KOMPONEN_KEYS, KODEFIKASI_LEVEL_ORDER, KODEFIKASI_LEVEL_LABEL } from '$lib/types'
+import { PREFIX_ASET_LAIN, SEBAB_REKLASIFIKASI, kibDariKode, kunciPosisi, umurSetelahPindahKode, posAset, tujuanSah } from '$lib/reklasifikasi'
+import { JENIS_DOKUMEN_LABEL, CARA_PEROLEHAN_LABEL, KIB_MASSAL, KIB_REF, MAKS_JUMLAH_ASET, NILAI_KOMPONEN_KEYS } from '$lib/types'
 import {
   WORKFLOW_ACTIONS,
   WORKFLOW_MODULES,
@@ -63,14 +62,7 @@ import {
   workspaceScopeMatches,
   type WorkflowSource,
 } from '$lib/workflow'
-import {
-  aksiTutupBuku,
-  pengajuanBerjalan,
-  periodeTerkunci,
-  posisiBerubah,
-  ringkasanTutupBuku,
-  tahunTerakhirDitutup,
-} from '$lib/tutup-buku'
+import { aksiPersetujuan, pengajuanBerjalan } from '$lib/persetujuan'
 import { ApiError } from '$lib/api/errors'
 import { KIB_PEMELIHARAAN, galatMatriks, hitungTambahanUmur } from '$lib/pemeliharaan'
 import { parseLocationCoordinates } from '$lib/location-coordinates'
@@ -80,24 +72,41 @@ import {
   buildSummary,
   disposals,
   fundingSources,
+  realisasiSumberDana,
   komptabilitasConfig,
   kodefikasiBarang,
+  lengkapiAset,
+  mutasiPerolehan,
   locations,
   maintenances,
   mutations,
-  opnameSessions,
   procurements,
   rkbmds,
-  roomInventories,
   skpdList,
+  unitOrganisasi,
   userPasswords,
   users,
   utilizations,
 } from './db'
+import { registerBaru, registerDiperbarui, labelBaru } from './register'
+import { berpagu } from '$lib/sumber-dana'
+import { bandingTeks, halamanTerurut } from '$lib/pilih'
+import { buildLaporan, type LaporanFilter, type LaporanJenis } from '$lib/utils/laporan'
+import type { PejabatDaerah, PengaturanInstansi } from '$lib/setup'
+import { posisiPenyusutan, segarkanPenyusutan, teksMasa } from '$lib/penyusutan'
+import { formatNumber, formatRupiah } from '$lib/utils/format'
 import { mockSetupRequest } from './setup'
+import { VERSI } from '$lib/bantuan'
+import { mockUmurEkonomis, umurAturan } from './umur-ekonomis'
+import { mockOpname, sesiOpname } from './opname'
+import { galatRkbmd, halanganPemeliharaan, RKBMD_JENIS } from '$lib/rkbmd'
+import { mockMutasi, mutasiBerjalan, penghapusanBerjalan } from './mutasi'
+import { mockKodefikasi } from './kodefikasi'
 import { harusGanti, mockGantiPassword, mockResetPassword } from './setup'
 import { alasanTolakHapus, alasanTolakKelola, alasanTolakNonaktif, alasanTolakSentuh } from '$lib/user-management-permissions'
-import { mockImpor, mockUbahSkpd } from './impor'
+import { mockImpor } from './impor'
+import { mockImporAset } from './impor-aset'
+import { isiUnitLokasi, mockOrganisasi, semuaUnit, skpdDariUnit } from './organisasi'
 import { alasanSesiDitolak, buatToken, cabutSesi, endpointPublik, pemilikSesi } from './sesi'
 import { pesanSesi, type AlasanSesi } from '$lib/sesi'
 import {
@@ -120,6 +129,13 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const num = (value: unknown, fallback: number): number => {
   const n = Number(value)
   return Number.isFinite(n) ? n : fallback
+}
+
+interface AturanModul<T> {
+  jenis: (item: T) => string
+  perhatian: (item: T) => boolean
+  nilai: (items: T[]) => number
+  tambahan: (items: T[]) => number
 }
 
 function paginate<T>(items: T[], query: QueryParams = {}): Page<T> {
@@ -150,7 +166,15 @@ function sortBy<T>(items: T[], sort: unknown, fallbackKey: keyof T): T[] {
   })
 }
 
-function filterAssets(query: QueryParams): Asset[] {
+/** Huruf kecil dari teks yang dipakai bersama banyak aset (SKPD, jenis, lokasi), dihitung sekali. */
+const kecilTersimpan = new Map<string, string>()
+const kecil = (teks: string): string => {
+  let hasil = kecilTersimpan.get(teks)
+  if (hasil === undefined) kecilTersimpan.set(teks, (hasil = teks.toLowerCase()))
+  return hasil
+}
+
+function pencocokAset(query: QueryParams): (a: Asset) => boolean {
   const q = String(query.q ?? '').toLowerCase().trim()
   const kib = String(query.kib ?? '')
   const skpdId = String(query.skpdId ?? '')
@@ -159,35 +183,87 @@ function filterAssets(query: QueryParams): Asset[] {
   const komptabilitas = String(query.komptabilitas ?? '')
   const tahun = String(query.tahun ?? '')
 
-  return assets.filter((a) => {
-    if (q) {
-      const haystack = `${a.nama} ${a.kodeRegister} ${a.nibar ?? ''} ${a.skpdNama} ${a.jenis} ${a.lokasiNama}`.toLowerCase()
-      if (!haystack.includes(q)) return false
-    }
+  return (a) => {
     // kib: A sampai G, LAIN (Aset Lainnya), atau SEJARAH. Aset yang keluar dari pos KIB tidak ikut.
     if (kib && posAset(a) !== kib) return false
     if (skpdId && a.skpdId !== skpdId) return false
     if (kondisi && a.kondisi !== kondisi) return false
     if (status && a.status !== status) return false
     if (komptabilitas && a.komptabilitas !== komptabilitas) return false
-    if (tahun && new Date(a.tanggalPerolehan).getFullYear() !== Number(tahun)) return false
-    return true
-  })
+    if (tahun && !a.tanggalPerolehan.startsWith(tahun)) return false
+    if (!q) return true
+    return (
+      a.nama.toLowerCase().includes(q) ||
+      a.kodeRegister.toLowerCase().includes(q) ||
+      (a.nibar ?? '').toLowerCase().includes(q) ||
+      (a.kodeLabel ?? '').toLowerCase().includes(q) ||
+      kecil(a.skpdNama).includes(q) ||
+      kecil(a.jenis).includes(q) ||
+      kecil(a.lokasiNama).includes(q)
+    )
+  }
 }
+
+const filterAssets = (query: QueryParams): Asset[] => assets.filter(pencocokAset(query))
+
+const pengurut = new Intl.Collator('id')
+
+/** Halaman daftar aset tanpa mengurutkan seluruh isinya. */
+function halamanAset(query: QueryParams): Page<Asset> {
+  const [field, dir] = String(query.sort ?? 'updatedAt,desc').split(',')
+  const key = (field || 'updatedAt') as keyof Asset
+  const arah = dir === 'desc' ? -1 : 1
+  // Tanggal ISO dan kode cukup dibandingkan biasa; hanya nama yang perlu urutan bahasa.
+  const teks = key === 'nama' || key === 'skpdNama' || key === 'lokasiNama' ? pengurut.compare : bandingTeks
+  const banding = (a: Asset, b: Asset): number => {
+    const av = a[key]
+    const bv = b[key]
+    const hasil = typeof av === 'number' && typeof bv === 'number' ? av - bv : teks(String(av ?? ''), String(bv ?? ''))
+    return hasil ? hasil * arah : bandingTeks(a.id, b.id)
+  }
+  const cocok = filterAssets(query)
+  const page = Math.max(0, num(query.page, 0))
+  const size = Math.max(1, num(query.size, config.defaultPageSize))
+  return {
+    content: halamanTerurut(cocok, banding, page * size, (page + 1) * size),
+    page: { page, size, totalElements: cocok.length, totalPages: Math.ceil(cocok.length / size) },
+  }
+}
+
+/** Mutasi atas aset yang lolos filter. Mutasi antar SKPD tetap tampil pada SKPD yang menyerahkan. */
+function mutasiLaporan(query: QueryParams): AssetMutation[] {
+  const dicari = new Set(mutations.map((m) => m.assetId))
+  const cocok = pencocokAset(query)
+  const ids = new Set<string>()
+  for (const aset of assets) if (dicari.has(aset.id) && cocok(aset)) ids.add(aset.id)
+  const dari = String(query.dari ?? '')
+  const sampai = String(query.sampai ?? '')
+  const skpdId = String(query.skpdId ?? '')
+  return mutations
+    .filter(
+      (m) =>
+        (ids.has(m.assetId) || Boolean(skpdId && m.skpdTerkait?.includes(skpdId))) &&
+        (!dari || m.tanggal.slice(0, 10) >= dari) &&
+        (!sampai || m.tanggal.slice(0, 10) <= sampai),
+    )
+    .sort((a, b) => bandingTeks(b.tanggal, a.tanggal))
+}
+
+/** Baris rincian per tabel pada pratinjau dan cetak; di atas ini peramban tidak sanggup menggambar. */
+const BATAS_BARIS_LAPORAN = 2000
 
 const sanitizeKomponen = (value: unknown): NilaiKomponen => {
   const raw = (value ?? {}) as Record<string, unknown>
   const hasil = { ...KOMPONEN_NOL }
   for (const key of NILAI_KOMPONEN_KEYS) {
     const n = Number(raw[key])
-    hasil[key] = Number.isFinite(n) && n > 0 ? Math.round(n) : 0
+    hasil[key] = Number.isFinite(n) && n > 0 ? bulatSen(n) : 0
   }
   return hasil
 }
 
 const sanitizeDocuments = (value: unknown): AssetDocument[] => {
   if (!Array.isArray(value)) return []
-  const jenisValid = ['BAST', 'FAKTUR', 'SERTIFIKAT', 'FOTO', 'BERITA_ACARA', 'LAINNYA']
   return value
     .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
     .map((item, index) => {
@@ -195,7 +271,7 @@ const sanitizeDocuments = (value: unknown): AssetDocument[] => {
       return {
         id: String(item.id ?? `doc-${Date.now().toString(36)}-${index}`),
         nama: String(item.nama ?? 'Dokumen'),
-        jenis: (jenisValid.includes(jenis) ? jenis : 'LAINNYA') as AssetDocument['jenis'],
+        jenis: (Object.hasOwn(JENIS_DOKUMEN_LABEL, jenis) ? jenis : 'LAINNYA') as AssetDocument['jenis'],
         url: String(item.url ?? ''),
         ukuran: item.ukuran !== undefined ? Number(item.ukuran) : undefined,
         diunggahPada: String(item.diunggahPada ?? nowIso()),
@@ -205,14 +281,14 @@ const sanitizeDocuments = (value: unknown): AssetDocument[] => {
 }
 
 const FIELD_TAMBAHAN = [
-  'nibar', 'ruangan', 'kodefikasiId', 'kodeRekening', 'namaRekening',
+  'ruangan', 'kodefikasiId', 'kodeRekening', 'namaRekening',
   'merk', 'tipe', 'platNo', 'noRangka', 'noMesin', 'warnaTnkb', 'tahunPembuatan', 'cc',
   'bertingkat', 'beton', 'statusTanah', 'jumlahLantai',
   'panjangJalan', 'lebarJalan', 'jenisJalan', 'statusJalan', 'warna', 'ukuran', 'bahan',
   'nilaiKontrak', 'pelaksanaKontrak', 'lokasiProyek', 'targetSelesai', 'persentaseKemajuan',
+  'noSertifikat', 'tanggalSertifikat', 'penggunaanTanah', 'nomorPabrik', 'nomorBpkb', 'konstruksi', 'judul', 'pencipta',
 ] as const
 
-const tutupBukuList: TutupBuku[] = []
 const reklasifikasiList: Reklasifikasi[] = []
 
 const posisiAset = (a: Asset): ReklasifikasiPosisi => ({
@@ -248,9 +324,35 @@ const terapkanReklasifikasi = (aset: Asset, item: Pick<Reklasifikasi, 'sebab' | 
       throw new ApiError({ status: 400, title: 'Pilih kode barang aset yang berbeda dari kode sekarang' })
     }
     hasil.kib = kib
+    const umur = umurSetelahPindahKode(aset, kib, umurAturan(kode.id))
+    if (umur === null) {
+      throw new ApiError({
+        status: 400,
+        title: 'Umur ekonomis kode tujuan belum diatur',
+        detail: 'Isi umur ekonomis untuk kode barang itu di Master Data, lalu ajukan lagi.',
+      })
+    }
+    if (umur === 0) {
+      hasil.umurEkonomis = 0
+      hasil.masaManfaatPemeliharaan = undefined
+      hasil.penyesuaian = aset.penyesuaian?.map((p) => ({ ...p, tambahTahun: 0 }))
+      hasil.akumulasiPenyusutan = 0
+      hasil.nilaiBuku = hasil.nilaiPerolehan
+      hasil.masaManfaatSisa = 0
+    } else if (umur !== aset.umurEkonomis) {
+      // Umur baru berlaku mulai bulan ini; penyusutan bulan yang sudah lewat tetap.
+      if (aset.umurEkonomis > 0) {
+        hasil.penyesuaian = [
+          ...(aset.penyesuaian ?? []),
+          { tanggal: nowIso(), nilai: 0, tambahTahun: umur - aset.umurEkonomis, keterangan: 'Reklasifikasi kode barang' },
+        ]
+      }
+      hasil.umurEkonomis = umur
+    }
+    segarkanPenyusutan(hasil)
   } else if (item.tujuan === 'ASET_LAINNYA') {
     if (item.sebab === 'HILANG') {
-      hasil.hilang = { kodefikasiId: aset.kodefikasiId, kodeRekening: aset.kodeRekening, namaRekening: aset.namaRekening, golongan: aset.golongan }
+      hasil.hilang = { kodefikasiId: aset.kodefikasiId, kodeRekening: aset.kodeRekening, namaRekening: aset.namaRekening, golongan: aset.golongan, jenis: aset.jenis }
     }
     pakaiKode(kodefikasiBarang.find((k) => k.kode === `${PREFIX_ASET_LAIN}.01`)?.id)
     hasil.posReklasifikasi = 'ASET_LAINNYA'
@@ -258,7 +360,7 @@ const terapkanReklasifikasi = (aset: Asset, item: Pick<Reklasifikasi, 'sebab' | 
     hasil.status = 'IDLE'
   } else if (item.tujuan === 'KEMBALI') {
     Object.assign(hasil, aset.hilang)
-    hasil.jenis = aset.hilang?.namaRekening ?? aset.jenis
+    hasil.jenis = aset.hilang?.jenis ?? aset.hilang?.namaRekening ?? aset.jenis
     hasil.hilang = undefined
     hasil.posReklasifikasi = undefined
     hasil.status = 'AKTIF'
@@ -268,39 +370,28 @@ const terapkanReklasifikasi = (aset: Asset, item: Pick<Reklasifikasi, 'sebab' | 
     hasil.nilaiPerolehan = 0
     hasil.akumulasiPenyusutan = 0
     hasil.nilaiBuku = 0
+    hasil.masaManfaatSisa = 0
     hasil.komponenNilai = undefined
+    hasil.nilaiPemeliharaan = undefined
+    hasil.masaManfaatPemeliharaan = undefined
+    hasil.penyesuaian = undefined
   } else {
     hasil.komptabilitas = aset.komptabilitas === 'EKSTRAKOMPTABEL' ? 'INTRAKOMPTABEL' : 'EKSTRAKOMPTABEL'
   }
   return hasil
 }
 
-let registerState: { year: number; seq: number } | null = null
+const buatRegister = (aset: Asset, maju = true): string =>
+  registerBaru(aset, skpdList.find((s) => s.id === aset.skpdId) ?? skpdList[0], locations.find((l) => l.id === aset.lokasiId), maju)
 
-const registerMaxForYear = (year: number): number => {
-  const prefix = `REG/${year}/`
-  return assets.reduce((max, asset) => {
-    if (!asset.kodeRegister.startsWith(prefix)) return max
-    const seq = Number(asset.kodeRegister.slice(prefix.length))
-    return Number.isFinite(seq) ? Math.max(max, seq) : max
-  }, 0)
+/** Register mengikuti keadaan aset sekarang; NIBAR tidak disentuh. */
+const perbaruiRegister = (aset: Asset): void => {
+  aset.kodeRegister = registerDiperbarui(aset, skpdList.find((s) => s.id === aset.skpdId) ?? skpdList[0], locations.find((l) => l.id === aset.lokasiId))
 }
 
-const peekRegisterNumber = (): string => {
-  const year = new Date().getFullYear()
-  const seq = registerState && registerState.year === year
-    ? registerState.seq
-    : registerMaxForYear(year)
-  return `REG/${year}/${String(seq + 1).padStart(4, '0')}`
-}
-
-const takeRegisterNumber = (): string => {
-  const year = new Date().getFullYear()
-  if (!registerState || registerState.year !== year) {
-    registerState = { year, seq: registerMaxForYear(year) }
-  }
-  registerState.seq += 1
-  return `REG/${year}/${String(registerState.seq).padStart(4, '0')}`
+const hariIni = (): string => {
+  const d = new Date()
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
 }
 
 const findAsset = (id: string): Asset => {
@@ -371,6 +462,51 @@ const usernameFromToken = (token?: string | null): string => {
 
 const nowIso = () => new Date().toISOString()
 
+const AKSI_LAMPAU: Record<WorkflowHistoryEntry['aksi'], string> = {
+  BUAT: 'membuat', AJUKAN: 'mengajukan', VERIFIKASI: 'memverifikasi', SETUJUI: 'menyetujui', TOLAK: 'menolak', SELESAIKAN: 'menyelesaikan',
+}
+
+/** Ringkasan aset ditambah peringatan dan aktivitas yang diturunkan dari data, bukan teks tetap. */
+function ringkasanDashboard(): DashboardSummary {
+  const ringkasan = buildSummary()
+  const sekarang = new Date()
+  const berjalan = sesiOpname.filter((s) => s.status === 'BERJALAN')
+  const total = berjalan.reduce((t, s) => t + s.totalAset, 0)
+  const dicek = berjalan.reduce((t, s) => t + s.sudahDicek, 0)
+  ringkasan.opnameProgress = total ? Math.round((dicek / total) * 100) : 0
+
+  const lewat = berjalan.filter((s) => new Date(s.deadline) < sekarang).length
+  const segera = utilizations.filter((u) => {
+    const sisa = new Date(u.periodeSelesai).getTime() - sekarang.getTime()
+    return u.status === 'BERJALAN' && sisa > 0 && sisa < 90 * 86_400_000
+  }).length
+  const peringatan: [boolean, DashboardAlert['level'], string, string, string][] = [
+    [lewat > 0, 'DANGER', 'Opname fisik melewati tenggat', `${lewat} sesi opname belum selesai`, 'Opname'],
+    [berjalan.length > lewat, 'WARNING', 'Opname fisik sedang berjalan', `${formatNumber(total - dicek)} barang belum diperiksa`, 'Opname'],
+    [segera > 0, 'WARNING', 'Perjanjian pemanfaatan akan berakhir', `${segera} perjanjian berakhir dalam 90 hari`, 'Pemanfaatan'],
+    [ringkasan.asetRusak > 0, 'INFO', 'Barang rusak berat', `${formatNumber(ringkasan.asetRusak)} barang menunggu reklasifikasi atau penghapusan`, 'Aset'],
+  ]
+  ringkasan.alerts = peringatan
+    .filter(([tampil]) => tampil)
+    .map(([, level, judul, pesan, modul], i) => ({ id: `alert-${i + 1}`, level, judul, pesan, modul, tanggal: sekarang.toISOString() }))
+
+  const transaksi: [string, { nomor: string; workflowHistory?: WorkflowHistoryEntry[] }[]][] = [
+    ['RKBMD', rkbmds], ['Pengadaan', procurements], ['Pemanfaatan', utilizations], ['Pemeliharaan', maintenances], ['Penghapusan', disposals],
+  ]
+  ringkasan.aktivitas = transaksi
+    .flatMap(([modul, daftar]) =>
+      daftar.flatMap((dok) =>
+        (dok.workflowHistory ?? []).map((h) => ({
+          id: `${dok.nomor}-${h.id}`, aktor: h.oleh, aksi: AKSI_LAMPAU[h.aksi], objek: dok.nomor, waktu: h.at, modul,
+        })),
+      ),
+    )
+    .filter((a) => a.waktu <= sekarang.toISOString())
+    .sort((a, b) => bandingTeks(b.waktu, a.waktu))
+    .slice(0, 8)
+  return ringkasan
+}
+
 export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
   await sleep(config.mockDelay + Math.random() * 120)
 
@@ -390,11 +526,11 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
     return mockGantiPassword(usernameFromToken(token), payload) as T
   }
   const imporMatch = path.match(/^\/master\/(skpd|locations|funding-sources)\/import$/)
-  const skpdUbah = path.match(/^\/master\/skpd\/([^/]+)$/)
-  if ((imporMatch && method === 'POST') || (skpdUbah && method === 'PUT')) {
-    const { role } = toAuthUser(usernameFromToken(token))
-    if (imporMatch) return mockImpor(imporMatch[1], payload, role) as T
-    return mockUbahSkpd(skpdUbah![1], payload, role) as T
+  if (imporMatch && method === 'POST') return mockImpor(imporMatch[1], payload, toAuthUser(usernameFromToken(token)).role) as T
+  const unitMatch = path.match(/^\/master\/organisasi(?:\/([^/]+))?$/)
+  if (unitMatch) {
+    if (method === 'GET') return semuaUnit() as T
+    return mockOrganisasi(method, unitMatch[1], payload, toAuthUser(usernameFromToken(token)).role, [reklasifikasiList]) as T
   }
 
   /* ── Health / meta ───────────────────────────────────────── */
@@ -403,7 +539,7 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
       status: 'UP',
       mode: 'mock',
       timestamp: nowIso(),
-      version: '1.0.0-demo',
+      version: `${VERSI}-demo`,
       database: 'H2 (mock)',
     } as T
   }
@@ -418,9 +554,11 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
   }
 
   /* ── Setup awal & identitas instansi ─────────────────────── */
-  if (path.startsWith('/setup') || path === '/settings/instansi') {
-    const role = path === '/settings/instansi' ? toAuthUser(usernameFromToken(token)).role : null
-    return mockSetupRequest(method, path, payload, role) as T
+  if (path.startsWith('/setup') || path.startsWith('/settings/')) {
+    const role = path.startsWith('/settings/') && !endpointPublik(method, path) ? toAuthUser(usernameFromToken(token)).role : null
+    const hasil = mockSetupRequest(method, path, payload, role) as T
+    if (path === '/settings/kosongkan-data') reklasifikasiList.splice(0)
+    return hasil
   }
 
   /* ── Auth ────────────────────────────────────────────────── */
@@ -471,22 +609,28 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
   }
 
   /* ── Dashboard ───────────────────────────────────────────── */
-  if (path === '/dashboard/summary') return buildSummary() as T
+  if (path === '/dashboard/summary') return ringkasanDashboard() as T
 
   /* ── Reklasifikasi ───────────────────────────────────────── */
+  /** Aset yang sedang diproses di modul lain tidak boleh direklasifikasi. */
+  const pastikanTanpaProsesLain = (assetId: string): void => {
+    const proses = mutasiBerjalan(assetId) ? 'mutasi' : penghapusanBerjalan(assetId) ? 'penghapusan' : ''
+    if (proses) throw new ApiError({ status: 409, title: `Aset ini sedang dalam proses ${proses}`, detail: `Selesaikan atau tolak usulan ${proses}nya lebih dulu.` })
+  }
+
+  if (path === '/mutasi' || path.startsWith('/mutasi/')) {
+    return mockMutasi(method, path, payload, toAuthUser(usernameFromToken(token)), (id) =>
+      reklasifikasiList.some((r) => r.assetId === id && pengajuanBerjalan(r)),
+    ) as T
+  }
+
   if (path === '/reklasifikasi' || path.startsWith('/reklasifikasi/')) {
     const user = toAuthUser(usernameFromToken(token))
     const terikat = ['PENGURUS_BARANG', 'KEPALA_SKPD', 'PENYIMPAN_BARANG'].includes(user.role)
     const catatan = String(payload.catatan ?? '').trim()
     const tolakAkses = () =>
       new ApiError({ status: 403, title: 'Tidak berwenang', detail: 'Peran atau SKPD Anda tidak berhak melakukan tindakan ini.' })
-    const periksaPeriode = (skpdId: string) => {
-      const tahun = new Date().getFullYear()
-      if (periodeTerkunci(tutupBukuList, skpdId, tahun)) {
-        throw new ApiError({ status: 409, title: 'Periode sudah ditutup', detail: `Buku tahun ${tahun} SKPD ini sudah ditutup.` })
-      }
-    }
-    const catat = (item: Reklasifikasi, aksi: TutupBukuAksi) =>
+    const catat = (item: Reklasifikasi, aksi: PersetujuanAksi) =>
       item.riwayat.push({ at: nowIso(), userId: user.id, oleh: user.nama, role: user.role, aksi, catatan: catatan || undefined })
 
     if (path === '/reklasifikasi' && method === 'GET') {
@@ -496,8 +640,7 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
     if (path === '/reklasifikasi' && method === 'POST') {
       const input = payload as unknown as ReklasifikasiCreate
       const aset = findAsset(String(input.assetId ?? ''))
-      if (!aksiTutupBuku(user, aset.skpdNama).includes('AJUKAN')) throw tolakAkses()
-      periksaPeriode(aset.skpdId)
+      if (!aksiPersetujuan(user, aset.skpdNama).includes('AJUKAN')) throw tolakAkses()
       if (!SEBAB_REKLASIFIKASI[input.sebab] || !tujuanSah(aset, input.sebab).includes(input.tujuan)) {
         throw new ApiError({ status: 400, title: 'Penyebab reklasifikasi tidak berlaku untuk aset ini' })
       }
@@ -505,9 +648,14 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
       if (!dok?.jenis || !dok.nomor?.trim() || !dok.tanggal) {
         throw new ApiError({ status: 400, title: 'Dokumen sumber wajib lengkap' })
       }
+      if (dok.tanggal > hariIni()) {
+        throw new ApiError({ status: 400, title: 'Tanggal dokumen tidak boleh di masa depan' })
+      }
       if (reklasifikasiList.some((r) => r.assetId === aset.id && pengajuanBerjalan(r))) {
         throw new ApiError({ status: 409, title: 'Aset ini masih punya pengajuan berjalan' })
       }
+      pastikanTanpaProsesLain(aset.id)
+      segarkanPenyusutan(aset)
       const sesudah = posisiAset(terapkanReklasifikasi(aset, input))
       const urut = reklasifikasiList.length + 1
       const item: Reklasifikasi = {
@@ -539,22 +687,28 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
     if (itemMatch && method === 'PATCH') {
       const item = reklasifikasiList.find((r) => r.id === itemMatch[1])
       if (!item) throw new ApiError({ status: 404, title: 'Pengajuan tidak ditemukan' })
-      const aksi = payload.aksi as TutupBukuAksi
-      if (!pengajuanBerjalan(item) || aksi === 'AJUKAN' || !aksiTutupBuku(user, item.skpdNama, item).includes(aksi)) {
+      const aksi = payload.aksi as PersetujuanAksi
+      if (!pengajuanBerjalan(item) || aksi === 'AJUKAN' || !aksiPersetujuan(user, item.skpdNama, item).includes(aksi)) {
         throw tolakAkses()
       }
       if (aksi === 'TOLAK') {
         if (!catatan) throw new ApiError({ status: 400, title: 'Alasan penolakan wajib diisi' })
         item.status = 'DITOLAK'
       } else {
-        periksaPeriode(item.skpdId)
         const aset = findAsset(item.assetId)
-        if (JSON.stringify(posisiAset(aset)) !== JSON.stringify(item.sebelum)) {
+        segarkanPenyusutan(aset)
+        // Aset bisa sudah dihapus, dimutasi, atau berubah nilainya sejak diajukan.
+        if (kunciPosisi(posisiAset(aset)) !== kunciPosisi(item.sebelum) || aset.skpdId !== item.skpdId || !tujuanSah(aset, item.sebab).includes(item.tujuan)) {
           throw new ApiError({ status: 409, title: 'Data aset berubah sejak diajukan', detail: 'Tolak pengajuan ini, lalu ajukan ulang.' })
         }
+        pastikanTanpaProsesLain(aset.id)
+        // Angka penyusutan dicatat pada saat tindakan, bukan saat diajukan.
+        item.sebelum = posisiAset(aset)
+        item.sesudah = posisiAset(terapkanReklasifikasi(aset, item))
         if (aksi === 'VERIFIKASI') item.status = 'DIVERIFIKASI'
         else {
           Object.assign(aset, terapkanReklasifikasi(aset, item), { updatedAt: nowIso() })
+          perbaruiRegister(aset)
           item.status = 'SELESAI'
           mutations.unshift({
             id: `mut-${item.id}`,
@@ -576,96 +730,20 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
   }
 
   /* ── Aset ────────────────────────────────────────────────── */
-  if (path === '/tutup-buku' || path.startsWith('/tutup-buku/')) {
-    const user = toAuthUser(usernameFromToken(token))
-    const catatan = String(payload.catatan ?? '').trim()
-    const posisi = (skpdId: string): TutupBukuPosisi => {
-      const skpd = skpdList.find((s) => s.id === skpdId)
-      if (!skpd) throw new ApiError({ status: 404, title: 'SKPD tidak ditemukan' })
-      const terakhir = tahunTerakhirDitutup(tutupBukuList, skpdId)
-      const tahun = terakhir === undefined ? config.tahunAnggaran : terakhir + 1
-      return {
-        skpdId,
-        skpdNama: skpd.nama,
-        tahun,
-        ringkasan: ringkasanTutupBuku(assets, skpdId, tahun),
-        tahunTerakhirDitutup: terakhir,
-        saldoAwal: tutupBukuList.find((t) => t.skpdId === skpdId && t.tahun === terakhir && t.status === 'SELESAI')?.saldoAwal,
-        daftar: tutupBukuList.filter((t) => t.skpdId === skpdId),
-      }
-    }
-    const catat = (item: TutupBuku, aksi: TutupBukuAksi) =>
-      item.riwayat.push({ at: nowIso(), userId: user.id, oleh: user.nama, role: user.role, aksi, catatan: catatan || undefined })
-    const tolakAkses = () =>
-      new ApiError({ status: 403, title: 'Tidak berwenang', detail: 'Peran atau SKPD Anda tidak berhak melakukan tindakan ini.' })
-
-    if (path === '/tutup-buku' && method === 'GET') {
-      return tutupBukuList.filter(pengajuanBerjalan) as T
-    }
-    if (path === '/tutup-buku/posisi') return posisi(String(query.skpdId ?? '')) as T
-
-    if (path === '/tutup-buku' && method === 'POST') {
-      const p = posisi(String(payload.skpdId ?? ''))
-      if (p.daftar.some(pengajuanBerjalan)) {
-        throw new ApiError({ status: 409, title: 'Pengajuan masih berjalan', detail: 'Selesaikan atau tolak pengajuan yang ada terlebih dahulu.' })
-      }
-      if (!aksiTutupBuku(user, p.skpdNama).includes('AJUKAN')) throw tolakAkses()
-      if (Number(payload.tahun) !== p.tahun || p.tahun > config.tahunAnggaran) {
-        throw new ApiError({ status: 409, title: 'Tahun belum dapat ditutup', detail: 'Hanya tahun anggaran berjalan atau tahun sebelumnya yang dapat ditutup.' })
-      }
-      const item: TutupBuku = {
-        id: `tb-${p.tahun}-${tutupBukuList.length + 1}`,
-        tahun: p.tahun,
-        skpdId: p.skpdId,
-        skpdNama: p.skpdNama,
-        status: 'DIAJUKAN',
-        ringkasan: p.ringkasan,
-        riwayat: [],
-      }
-      catat(item, 'AJUKAN')
-      tutupBukuList.unshift(item)
-      return item as T
-    }
-
-    const itemMatch = path.match(/^\/tutup-buku\/([^/]+)$/)
-    if (itemMatch && method === 'PATCH') {
-      const item = tutupBukuList.find((t) => t.id === itemMatch[1])
-      if (!item) throw new ApiError({ status: 404, title: 'Pengajuan tidak ditemukan' })
-      const aksi = payload.aksi as TutupBukuAksi
-      if (!pengajuanBerjalan(item) || aksi === 'AJUKAN' || !aksiTutupBuku(user, item.skpdNama, item).includes(aksi)) {
-        throw tolakAkses()
-      }
-      if (aksi === 'TOLAK') {
-        if (!catatan) throw new ApiError({ status: 400, title: 'Alasan penolakan wajib diisi' })
-        item.status = 'DITOLAK'
-      } else {
-        if (posisiBerubah(item.ringkasan, ringkasanTutupBuku(assets, item.skpdId, item.tahun))) {
-          throw new ApiError({ status: 409, title: 'Data aset berubah sejak diajukan', detail: 'Tolak pengajuan ini, lalu ajukan ulang dengan posisi terbaru.' })
-        }
-        if (aksi === 'VERIFIKASI') item.status = 'DIVERIFIKASI'
-        else {
-          item.status = 'SELESAI'
-          item.saldoAwal = {
-            tahun: item.tahun + 1,
-            nilai: item.ringkasan.totalNilaiPerolehan,
-            jumlahAset: item.ringkasan.jumlahAset,
-          }
-        }
-      }
-      catat(item, aksi)
-      return item as T
-    }
-    throw new ApiError({ status: 404, title: 'Endpoint tidak ditemukan' })
-  }
-
-  if (path === '/assets' && method === 'GET') {
-    const filtered = filterAssets(query)
-    const sorted = sortBy(filtered, query.sort ?? 'updatedAt,desc', 'updatedAt')
-    return paginate(sorted, query) as T
-  }
+  if (path === '/assets' && method === 'GET') return halamanAset(query) as T
 
   if (path === '/assets/next-register' && method === 'GET') {
-    return { kodeRegister: peekRegisterNumber() } as T
+    const skpd = skpdList.find((s) => s.id === query.skpdId)
+    const kode = kodefikasiBarang.find((k) => k.id === query.kodefikasiId)
+    const tanggalPerolehan = String(query.tanggalPerolehan ?? '')
+    if (!skpd || !kode || !/^\d{4}/.test(tanggalPerolehan)) return { kodeRegister: '' } as T
+    const data = {
+      kodeRekening: kode.kode,
+      golongan: kode.kode,
+      tanggalPerolehan,
+      komptabilitas: query.komptabilitas as Asset['komptabilitas'],
+    }
+    return { kodeRegister: registerBaru(data, skpd, locations.find((l) => l.id === query.lokasiId), false) } as T
   }
 
   const buatAset = (payload: Record<string, unknown>): Asset => {
@@ -684,6 +762,8 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
     const koordinat = (payload.koordinat as { lat: number; lng: number } | undefined)
       ?? (lat !== undefined && lng !== undefined && !isNaN(lat) && !isNaN(lng) ? { lat, lng } : undefined)
     const dokumen = sanitizeDocuments(payload.dokumen)
+    // Umur dari aturan kodefikasi menang atas isian form; isian hanya dipakai bila kode belum punya aturan.
+    const umurBaru = umurAturan(payload.kodefikasiId ? String(payload.kodefikasiId) : undefined) ?? num(payload.umurEkonomis, num(payload.umurBawaan, 5))
     const created: Asset = {
       id: `ast-${String(assets.length + 1).padStart(4, '0')}-${Date.now().toString(36)}`,
       kodeRegister: '',
@@ -707,8 +787,8 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
       nilaiPerolehan: nilai,
       akumulasiPenyusutan: 0,
       nilaiBuku: nilai,
-      umurEkonomis: num(payload.umurEkonomis, 5),
-      masaManfaatSisa: num(payload.umurEkonomis, 5),
+      umurEkonomis: umurBaru,
+      masaManfaatSisa: umurBaru,
       kondisi: (payload.kondisi as Asset['kondisi']) ?? 'BAIK',
       status: (payload.status as Asset['status']) ?? 'AKTIF',
       caraPerolehan: (payload.caraPerolehan as Asset['caraPerolehan']) ?? 'APBD',
@@ -726,27 +806,31 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
     for (const key of FIELD_TAMBAHAN) {
       if (payload[key] !== undefined) (created as unknown as Record<string, unknown>)[key] = payload[key]
     }
+    segarkanPenyusutan(created)
     return created
-  }
-
-  const pastikanPeriodeTerbuka = (skpdId: string, tanggal: string): void => {
-    const tahun = new Date(tanggal).getFullYear()
-    if (periodeTerkunci(tutupBukuList, skpdId, tahun)) {
-      throw new ApiError({
-        status: 409,
-        title: 'Periode sudah ditutup',
-        detail: `Buku tahun ${tahun} untuk SKPD ini sudah ditutup. Data perolehan pada periode tersebut tidak dapat diubah.`,
-        fieldErrors: { tanggalPerolehan: `Tahun ${tahun} sudah tutup buku.` },
-      })
-    }
   }
 
   if (path === '/assets' && method === 'POST') {
     const created = buatAset(payload)
-    pastikanPeriodeTerbuka(created.skpdId, created.tanggalPerolehan)
-    created.kodeRegister = takeRegisterNumber()
+    created.kodeRegister = buatRegister(created)
+    created.nibar = created.kodeRegister
+    created.kodeLabel = labelBaru(created.kib, created.createdAt)
     assets.unshift(created)
     return created as T
+  }
+
+  if (path === '/assets/import' && method === 'POST') {
+    const user = toAuthUser(usernameFromToken(token))
+    let urutan = 0
+    return mockImporAset(payload, user, (data) => {
+      const item = buatAset(data)
+      item.id = `${item.id}-i${++urutan}`
+      item.kodeRegister = buatRegister(item)
+      item.nibar = item.kodeRegister
+      item.kodeLabel = labelBaru(item.kib, item.createdAt)
+      item.createdBy = user.nama
+      assets.unshift(item)
+    }) as T
   }
 
   if (path === '/assets/batch' && method === 'POST') {
@@ -765,10 +849,11 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
     }
     // Validasi seluruhnya sebelum menyimpan agar tidak ada hasil setengah jadi.
     const items = Array.from({ length: jumlah }, () => buatAset(data))
-    pastikanPeriodeTerbuka(items[0].skpdId, items[0].tanggalPerolehan)
     items.forEach((item, i) => {
       item.id = `${item.id}-${i + 1}`
-      item.kodeRegister = takeRegisterNumber()
+      item.kodeRegister = buatRegister(item)
+      item.nibar = item.kodeRegister
+      item.kodeLabel = labelBaru(item.kib, item.createdAt)
     })
     assets.unshift(...items)
     return { jumlah, items } as T
@@ -782,9 +867,9 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
       const list = mutations
         .filter((m) => m.assetId === id)
         .sort((a, b) => b.tanggal.localeCompare(a.tanggal))
-      return list as T
+      return (list.length ? list : [mutasiPerolehan(asset)]) as T
     }
-    if (method === 'GET') return asset as T
+    if (method === 'GET') return lengkapiAset(asset) as T
     if (method === 'PUT' || method === 'PATCH') {
       const terkunci = (['kib', 'golongan', 'kodefikasiId', 'kodeRekening', 'namaRekening'] as const).filter(
         (key) => (key === 'kib' || asset.kodeRekening) && payload[key] !== undefined && payload[key] !== asset[key],
@@ -796,6 +881,16 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
           detail: 'KIB dan kode rekening hanya dapat diubah lewat pengajuan reklasifikasi.',
         })
       }
+      const dipindah = (['skpdId', 'lokasiId', 'ruangan'] as const).some(
+        (key) => asset[key] && payload[key] !== undefined && payload[key] !== asset[key],
+      )
+      if (dipindah) {
+        throw new ApiError({
+          status: 409,
+          title: 'Gunakan mutasi barang',
+          detail: 'SKPD, lokasi, dan ruangan hanya dapat diubah lewat menu Mutasi Barang.',
+        })
+      }
       const allowed = [
         'nama', 'kib', 'golongan', 'jenis', 'skpdId', 'skpdNama', 'unitKerja', 'lokasiId', 'lokasiNama',
         'ruangan', 'alamat', 'kondisi', 'status', 'caraPerolehan', 'sumberDana', 'nomorDokumen',
@@ -804,17 +899,11 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
         ...FIELD_TAMBAHAN,
       ] as const
       const nilaiBaru = payload.komponenNilai !== undefined
-        ? hitungNilaiPerolehan(sanitizeKomponen(payload.komponenNilai))
+        ? hitungNilaiPerolehan(sanitizeKomponen(payload.komponenNilai)) + (asset.nilaiPemeliharaan ?? 0)
         : Number(payload.nilaiPerolehan ?? asset.nilaiPerolehan)
-      const tanggalBaru = String(payload.tanggalPerolehan ?? asset.tanggalPerolehan)
-      const skpdBaru = String(payload.skpdId ?? asset.skpdId)
-      const hariSama = new Date(tanggalBaru).toDateString() === new Date(asset.tanggalPerolehan).toDateString()
-      // Pada periode tertutup hanya data non-nilai (lokasi, kondisi, dsb.) yang boleh berubah.
-      if (nilaiBaru !== asset.nilaiPerolehan || !hariSama || skpdBaru !== asset.skpdId) {
-        pastikanPeriodeTerbuka(asset.skpdId, asset.tanggalPerolehan)
-        pastikanPeriodeTerbuka(skpdBaru, tanggalBaru)
-      }
+      const umurIkutAturan = umurAturan(asset.kodefikasiId) !== null
       for (const key of allowed) {
+        if (key === 'umurEkonomis' && umurIkutAturan) continue
         if (payload[key] !== undefined) {
           ;(asset as unknown as Record<string, unknown>)[key] = payload[key]
         }
@@ -830,7 +919,8 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
           })
         }
         asset.komponenNilai = komponen
-        asset.nilaiPerolehan = total
+        // Nilai pemeliharaan yang sudah dikapitalisasi tetap melekat pada nilai perolehan.
+        asset.nilaiPerolehan = total + (asset.nilaiPemeliharaan ?? 0)
       }
       if (payload.dokumen !== undefined) {
         asset.dokumen = sanitizeDocuments(payload.dokumen)
@@ -844,11 +934,11 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
         }
       }
       asset.updatedAt = nowIso()
-      asset.nilaiBuku = Math.max(0, asset.nilaiPerolehan - asset.akumulasiPenyusutan)
+      segarkanPenyusutan(asset)
+      perbaruiRegister(asset)
       return asset as T
     }
     if (method === 'DELETE') {
-      pastikanPeriodeTerbuka(asset.skpdId, asset.tanggalPerolehan)
       const idx = assets.findIndex((a) => a.id === id)
       if (idx >= 0) assets.splice(idx, 1)
       return undefined as T
@@ -875,6 +965,65 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
     return sortBy(filtered, query.sort ?? defaultSort, 'id' as keyof T)
   }
 
+  /** Saringan jenis dokumen dan "perlu perhatian" di atas saringan daftar biasa. */
+  const daftarModul = <T extends { status?: string; workflowStatus?: string }>(
+    items: T[],
+    defaultSort: string,
+    aturan: AturanModul<T>,
+  ): T[] => {
+    let hasil = items
+    if (query.jenis) hasil = hasil.filter((item) => aturan.jenis(item) === query.jenis)
+    if (query.perhatian === 'true') hasil = hasil.filter(aturan.perhatian)
+    return listModule(hasil, defaultSort, true)
+  }
+
+  /** Dihitung dari hasil pencarian dan jenis, tanpa saringan status. */
+  const ringkasanModul = <T extends { status?: string; workflowStatus?: WorkflowStatus }>(
+    items: T[],
+    aturan: AturanModul<T>,
+  ): RingkasanModul => {
+    const q = String(query.q ?? '').toLowerCase()
+    const cocok = items.filter(
+      (item) => (!query.jenis || aturan.jenis(item) === query.jenis) && (!q || JSON.stringify(item).toLowerCase().includes(q)),
+    )
+    const perStatus: RingkasanModul['perStatus'] = {}
+    for (const item of cocok) if (item.workflowStatus) perStatus[item.workflowStatus] = (perStatus[item.workflowStatus] ?? 0) + 1
+    return {
+      jumlah: cocok.length,
+      perStatus,
+      nilai: aturan.nilai(cocok),
+      tambahan: aturan.tambahan(cocok),
+      perhatian: cocok.filter(aturan.perhatian).length,
+    }
+  }
+
+  const tanggalKini = hariIni()
+  const jumlahkan = <T>(items: T[], ambil: (item: T) => number) => items.reduce((total, item) => total + ambil(item), 0)
+
+  const aturanPengadaan: AturanModul<Procurement> = {
+    jenis: (p) => p.metode,
+    perhatian: (p) => p.progres < 100 && p.workflowStatus !== 'DITOLAK' && p.selesai.slice(0, 10) < tanggalKini,
+    nilai: (d) => jumlahkan(d, (p) => (p.workflowStatus === 'DITOLAK' ? 0 : p.nilaiKontrak)),
+    tambahan: (d) => {
+      const jalan = d.filter((p) => p.status === 'BERJALAN')
+      return jalan.length ? Math.round(jumlahkan(jalan, (p) => p.progres) / jalan.length) : 0
+    },
+  }
+  const batasBerakhir = new Date(Date.now() + 90 * 86_400_000).toISOString().slice(0, 10)
+  const aturanPemanfaatan: AturanModul<Utilization> = {
+    jenis: (u) => u.bentuk,
+    perhatian: (u) => u.status === 'BERJALAN' && u.periodeSelesai.slice(0, 10) >= tanggalKini && u.periodeSelesai.slice(0, 10) <= batasBerakhir,
+    nilai: (d) => jumlahkan(d, (u) => (u.status === 'BERJALAN' ? u.nilai : 0)),
+    tambahan: (d) => jumlahkan(d, (u) => (u.status === 'BERJALAN' ? (u.kontribusiTahunan ?? 0) : 0)),
+  }
+  const aturanPemeliharaan: AturanModul<Maintenance> = {
+    jenis: (m) => m.jenis,
+    perhatian: (m) =>
+      !!m.tanggalSelesai && m.tanggalSelesai.slice(0, 10) < tanggalKini && m.workflowStatus !== 'SELESAI' && m.workflowStatus !== 'DITOLAK',
+    nilai: (d) => jumlahkan(d, (m) => (m.workflowStatus === 'DITOLAK' ? 0 : m.biaya)),
+    tambahan: (d) => jumlahkan(d, (m) => (m.workflowStatus === 'SELESAI' ? m.biaya : 0)),
+  }
+
   const workflowCollections: Record<WorkflowModule, WorkflowSource[]> = {
     RKBMD: rkbmds,
     PENGADAAN: procurements,
@@ -889,23 +1038,58 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
     const aset = kerja && assets.find((a) => a.id === kerja.asetId)
     // Aset bersejarah dicatat tanpa nilai, jadi tidak ada yang dikapitalisasi.
     if (!kerja || !aset || aset.posReklasifikasi === 'BERSEJARAH' || !(kerja.biaya > 0)) return
-    pastikanPeriodeTerbuka(aset.skpdId, aset.tanggalPerolehan)
+    const tanggal = kerja.tanggalSelesai ?? kerja.tanggalMulai
     const { tambahTahun } = hitungTambahanUmur(aset, kerja.biaya, komptabilitasConfig.pemeliharaanMatriks)
+    const sebelum = posisiPenyusutan(aset, tanggal)
+    aset.penyesuaian = [...(aset.penyesuaian ?? []), { tanggal, nilai: kerja.biaya, tambahTahun, keterangan: `Pemeliharaan ${kerja.nomor}` }]
     aset.nilaiPerolehan += kerja.biaya
-    if (aset.komponenNilai) aset.komponenNilai = { ...aset.komponenNilai, lainnya: aset.komponenNilai.lainnya + kerja.biaya }
-    aset.nilaiBuku = Math.max(0, aset.nilaiPerolehan - aset.akumulasiPenyusutan)
+    aset.nilaiPemeliharaan = (aset.nilaiPemeliharaan ?? 0) + kerja.biaya
+    aset.masaManfaatPemeliharaan = (aset.masaManfaatPemeliharaan ?? 0) + tambahTahun
     aset.umurEkonomis += tambahTahun
-    aset.masaManfaatSisa = (aset.masaManfaatSisa ?? 0) + tambahTahun
+    const sesudah = posisiPenyusutan(aset, tanggal)
+    segarkanPenyusutan(aset)
     aset.updatedAt = nowIso()
     kerja.nilaiTambahan = kerja.biaya
     kerja.umurTambahan = tambahTahun
     mutations.unshift({
       id: `mut-${kerja.id}`,
       assetId: aset.id,
-      tanggal: nowIso(),
+      // Tanggal pekerjaan yang diinput pengguna, bukan saat tombol Selesaikan diklik.
+      tanggal: kerja.tanggalSelesai ?? kerja.tanggalMulai,
       jenis: 'PEMELIHARAAN',
-      keterangan: `${kerja.nomor}: nilai bertambah sebesar biaya, masa manfaat +${tambahTahun} tahun`,
+      keterangan:
+        `${kerja.nomor}: nilai buku ${formatRupiah(sebelum.nilaiBuku)} ditambah biaya ${formatRupiah(kerja.biaya)}` +
+        (sesudah.sisaBulan
+          ? `, disusutkan selama ${teksMasa(sesudah.sisaBulan)} (${formatRupiah(sesudah.bebanBulanan)} per bulan)`
+          : ''),
       nilai: kerja.biaya,
+      oleh,
+    })
+  }
+
+  const tanpaBeritaAcara = () =>
+    new ApiError({ status: 400, title: 'Berita acara belum diunggah', detail: 'Unggah berita acara pemusnahan sebelum menyelesaikan usulan.' })
+
+  /** Aset keluar dari daftar barang; penyusutan berhenti pada bulan itu. */
+  const selesaikanPenghapusan = (id: string, oleh: string): void => {
+    const usulan = disposals.find((d) => d.id === id)
+    const aset = usulan && assets.find((a) => a.id === usulan.asetId)
+    if (!usulan || !aset) throw new ApiError({ status: 409, title: 'Aset usulan ini tidak ditemukan' })
+    if (aset.status === 'DIHAPUSKAN' || aset.status === 'DIMUSNAHKAN') {
+      throw new ApiError({ status: 409, title: 'Aset sudah dihapus dari daftar barang' })
+    }
+    if (usulan.cara === 'PEMUSNAHAN' && !usulan.beritaAcara) throw tanpaBeritaAcara()
+    segarkanPenyusutan(aset)
+    aset.status = usulan.cara === 'PEMUSNAHAN' ? 'DIMUSNAHKAN' : 'DIHAPUSKAN'
+    aset.updatedAt = nowIso()
+    usulan.nilaiBuku = aset.nilaiBuku
+    mutations.unshift({
+      id: `mut-${usulan.id}`,
+      assetId: aset.id,
+      tanggal: nowIso(),
+      jenis: 'PENGHAPUSAN',
+      keterangan: `${usulan.nomor}: ${usulan.cara === 'PEMUSNAHAN' ? 'dimusnahkan' : 'dihapus dari daftar barang'}, ${usulan.alasan}`,
+      nilai: aset.nilaiBuku,
       oleh,
     })
   }
@@ -987,6 +1171,18 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
     const input = payload as unknown as Partial<RkbmdItem>
     const status: WorkflowStatus = input.status === 'DIAJUKAN' ? 'DIAJUKAN' : 'DRAFT'
     const at = nowIso()
+    if (!RKBMD_JENIS.some((j) => j.value === input.jenis)) throw new ApiError({ status: 400, title: 'Jenis rencana tidak valid' })
+    const galat = Object.values(galatRkbmd(input))
+    if (galat.length) throw new ApiError({ status: 400, title: 'Usulan belum lengkap', detail: galat[0] })
+    if (input.jenis !== 'PENGADAAN') {
+      const aset = findAsset(String(input.asetId))
+      const halangan =
+        aset.skpdNama !== input.skpdNama ? 'Barang bukan milik SKPD pengusul.'
+        : aset.status === 'DIHAPUSKAN' || aset.status === 'DIMUSNAHKAN' ? 'Barang sudah dihapus dari daftar barang.'
+        : input.jenis === 'PEMELIHARAAN' ? halanganPemeliharaan(aset)
+        : null
+      if (halangan) throw new ApiError({ status: 409, title: 'Barang tidak dapat diusulkan', detail: halangan })
+    }
     const created: RkbmdItem = {
       ...(input as RkbmdItem),
       id: `rkbm-${Date.now()}`,
@@ -1017,7 +1213,89 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
     return item as T
   }
 
-  if (path === '/procurements') return paginate(listModule(procurements, 'mulai,desc', true), query) as T
+  /** Pembuat dokumen harus boleh mengajukannya, dan peran SKPD hanya untuk SKPD sendiri. */
+  const pengusul = (module: WorkflowModule, skpdNama: string) => {
+    const user = toAuthUser(usernameFromToken(token))
+    if (!canTransition(user.role, { module, status: 'DRAFT', action: 'AJUKAN', recordSkpd: skpdNama, userSkpd: user.skpdNama })) {
+      throw new ApiError({ status: 403, title: 'Tidak berwenang membuat dokumen untuk SKPD ini' })
+    }
+    return user
+  }
+  const tolakIsian = (galat: Record<string, string>) => {
+    const pertama = Object.values(galat)[0]
+    if (pertama) throw new ApiError({ status: 400, title: pertama, fieldErrors: galat })
+  }
+  const dokumenBaru = (user: AuthUser, awalan: string, daftar: { nomor: string }[]) => {
+    const tahun = new Date().getFullYear()
+    let urut = daftar.length + 1
+    const nomor = () => `${awalan}/${String(urut).padStart(3, '0')}/${tahun}`
+    while (daftar.some((d) => d.nomor === nomor())) urut++
+    return {
+      nomor: nomor(),
+      workflowStatus: 'DRAFT' as const,
+      status: 'DRAFT' as const,
+      workflowHistory: [createHistoryEntry({ action: 'BUAT', from: null, to: 'DRAFT', oleh: user.nama, role: user.role, at: nowIso() })],
+    }
+  }
+
+  if (path === '/procurements/rkbmd-tersedia') {
+    const user = toAuthUser(usernameFromToken(token))
+    return rkbmdTersedia(rkbmds, procurements).filter(
+      (r) => canTransition(user.role, { module: 'PENGADAAN', status: 'DRAFT', action: 'AJUKAN', recordSkpd: r.skpdNama, userSkpd: user.skpdNama }),
+    ) as T
+  }
+  if (path === '/procurements' && method === 'POST') {
+    const input = payload as unknown as ProcurementCreate
+    const dasar = rkbmdTersedia(rkbmds, procurements).find((r) => r.id === input.rkbmdId)
+    tolakIsian(galatPengadaan(input, dasar?.sisa))
+    const user = pengusul('PENGADAAN', dasar!.skpdNama)
+    const paket: Procurement = {
+      ...dokumenBaru(user, 'PENG', procurements),
+      id: `prc-${Date.now().toString(36)}-${procurements.length + 1}`,
+      rkbmdId: dasar!.id,
+      rkbmdNomor: dasar!.nomor,
+      namaBarang: dasar!.namaBarang,
+      satuan: dasar!.satuan,
+      jumlah: input.jumlah,
+      paket: input.paket.trim(),
+      skpdNama: dasar!.skpdNama,
+      metode: input.metode,
+      penyedia: input.metode === 'SWAKELOLA' && !input.penyedia?.trim() ? 'Swakelola' : input.penyedia.trim(),
+      nilaiKontrak: bulatSen(input.nilaiKontrak),
+      mulai: input.mulai,
+      selesai: input.selesai,
+      progres: 0,
+    }
+    procurements.unshift(paket)
+    return paket as T
+  }
+  if (path === '/utilizations' && method === 'POST') {
+    const input = payload as unknown as UtilizationCreate
+    tolakIsian(galatPemanfaatan(input))
+    const aset = findAsset(input.asetId)
+    const user = pengusul('PEMANFAATAN', aset.skpdNama)
+    const halangan = halanganPemanfaatan(aset, utilizations, hariIni())
+    if (halangan) throw new ApiError({ status: 409, title: `Barang ${halangan}` })
+    const perjanjian: Utilization = {
+      ...dokumenBaru(user, 'PMP', utilizations),
+      id: `utm-${Date.now().toString(36)}-${utilizations.length + 1}`,
+      asetId: aset.id,
+      asetKodeRegister: aset.kodeRegister,
+      skpdNama: aset.skpdNama,
+      bentuk: input.bentuk,
+      objek: aset.nama,
+      mitra: input.mitra.trim(),
+      nilai: bulatSen(input.nilai),
+      kontribusiTahunan: input.kontribusiTahunan ? bulatSen(input.kontribusiTahunan) : undefined,
+      periodeMulai: input.periodeMulai,
+      periodeSelesai: input.periodeSelesai,
+    }
+    utilizations.unshift(perjanjian)
+    return perjanjian as T
+  }
+
+  if (path === '/procurements/ringkasan') return ringkasanModul(procurements, aturanPengadaan) as T
+  if (path === '/procurements') return paginate(daftarModul(procurements, 'mulai,desc', aturanPengadaan), query) as T
   const procurementDetail = path.match(/^\/procurements\/([^/]+)$/)
   if (procurementDetail && method === 'GET') {
     const item = procurements.find((r) => r.id === procurementDetail[1])
@@ -1025,7 +1303,8 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
     return item as T
   }
 
-  if (path === '/utilizations') return paginate(listModule(utilizations, 'periodeMulai,desc', true), query) as T
+  if (path === '/utilizations/ringkasan') return ringkasanModul(utilizations, aturanPemanfaatan) as T
+  if (path === '/utilizations') return paginate(daftarModul(utilizations, 'periodeMulai,desc', aturanPemanfaatan), query) as T
   const utilizationDetail = path.match(/^\/utilizations\/([^/]+)$/)
   if (utilizationDetail && method === 'GET') {
     const item = utilizations.find((r) => r.id === utilizationDetail[1])
@@ -1058,12 +1337,57 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
     return created as T
   }
 
-  if (path === '/maintenances') return paginate(listModule(maintenances, 'dibuatPada,desc', true), query) as T
+  if (path === '/maintenances/ringkasan') return ringkasanModul(maintenances, aturanPemeliharaan) as T
+  if (path === '/maintenances') return paginate(daftarModul(maintenances, 'dibuatPada,desc', aturanPemeliharaan), query) as T
   const maintenanceDetail = path.match(/^\/maintenances\/([^/]+)$/)
   if (maintenanceDetail && method === 'GET') {
     const item = maintenances.find((r) => r.id === maintenanceDetail[1])
     if (!item) throw new ApiError({ status: 404, title: 'Pekerjaan pemeliharaan tidak ditemukan' })
     return item as T
+  }
+
+  if (path === '/disposals' && method === 'POST') {
+    const user = toAuthUser(usernameFromToken(token))
+    const input = payload as unknown as Partial<Disposal>
+    const aset = findAsset(String(input.asetId ?? ''))
+    if (['PENGURUS_BARANG', 'KEPALA_SKPD', 'PENYIMPAN_BARANG'].includes(user.role) && aset.skpdNama !== user.skpdNama) {
+      throw new ApiError({ status: 403, title: 'Tidak berwenang', detail: 'Aset ini milik SKPD lain.' })
+    }
+    const alasan = String(input.alasan ?? '').trim()
+    if (!input.cara || !alasan) throw new ApiError({ status: 400, title: 'Cara dan alasan penghapusan wajib diisi' })
+    if (aset.status === 'DIHAPUSKAN' || aset.status === 'DIMUSNAHKAN') {
+      throw new ApiError({ status: 409, title: 'Aset sudah dihapus dari daftar barang' })
+    }
+    if (disposals.some((d) => d.asetId === aset.id && d.status !== 'DITOLAK' && d.status !== 'SELESAI')) {
+      throw new ApiError({ status: 409, title: 'Aset ini masih punya usulan penghapusan berjalan' })
+    }
+    const status: WorkflowStatus = input.status === 'DIAJUKAN' ? 'DIAJUKAN' : 'DRAFT'
+    const at = nowIso()
+    const urut = disposals.length + 1
+    const created: Disposal = {
+      id: `dsp-${Date.now()}`,
+      nomor: `HPS/${String(urut).padStart(3, '0')}/${new Date().getFullYear()}`,
+      asetId: aset.id,
+      asetNama: aset.nama,
+      kodeRegister: aset.kodeRegister,
+      skpdNama: aset.skpdNama,
+      cara: input.cara,
+      alasan,
+      nilaiBuku: aset.nilaiBuku,
+      nilaiJual: input.nilaiJual,
+      status,
+      tanggalUsulan: String(input.tanggalUsulan ?? at),
+      diajukanOleh: user.nama,
+      diajukanPada: at,
+      workflowHistory: [
+        createHistoryEntry({ action: 'BUAT', from: null, to: 'DRAFT', oleh: user.nama, role: user.role, at }),
+        ...(status === 'DIAJUKAN'
+          ? [createHistoryEntry({ action: 'AJUKAN', from: 'DRAFT', to: 'DIAJUKAN', oleh: user.nama, role: user.role, at })]
+          : []),
+      ],
+    }
+    disposals.unshift(created)
+    return created as T
   }
 
   if (path === '/disposals') return paginate(listModule(disposals, 'tanggalUsulan,desc'), query) as T
@@ -1072,7 +1396,32 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
   if (disposalStatus && (method === 'PATCH' || method === 'POST')) {
     const item = disposals.find((d) => d.id === disposalStatus[1])
     if (!item) throw new ApiError({ status: 404, title: 'Usulan penghapusan tidak ditemukan' })
-    item.status = String(payload.status ?? 'DIAJUKAN') as WorkflowStatus
+    const tujuan = String(payload.status ?? 'DIAJUKAN') as WorkflowStatus
+    if (tujuan === 'SELESAI' && item.cara === 'PEMUSNAHAN' && !item.beritaAcara) throw tanpaBeritaAcara()
+    item.status = tujuan
+    return item as T
+  }
+  const disposalBerita = path.match(/^\/disposals\/([^/]+)\/berita-acara$/)
+  if (disposalBerita && method === 'PUT') {
+    const user = toAuthUser(usernameFromToken(token))
+    const item = disposals.find((d) => d.id === disposalBerita[1])
+    if (!item) throw new ApiError({ status: 404, title: 'Usulan penghapusan tidak ditemukan' })
+    if (item.cara !== 'PEMUSNAHAN') throw new ApiError({ status: 400, title: 'Berita acara hanya untuk pemusnahan' })
+    if (item.status !== 'DISETUJUI') {
+      throw new ApiError({ status: 409, title: 'Berita acara diunggah setelah usulan disetujui' })
+    }
+    const scope = { module: 'PENGHAPUSAN' as const, status: item.status, recordSkpd: item.skpdNama, userSkpd: user.skpdNama }
+    if (!allowedActions(user.role, scope).includes('SELESAIKAN')) {
+      throw new ApiError({ status: 403, title: 'Tidak berwenang' })
+    }
+    const nomor = String(payload.nomor ?? '').trim()
+    const tanggal = String(payload.tanggal ?? '')
+    const url = String(payload.url ?? '')
+    const ukuran = Number(payload.ukuran)
+    if (!nomor || !tanggal || !/^data:(application\/pdf|image\/(jpeg|png));/.test(url) || !(ukuran > 0 && ukuran <= 5 * 1024 * 1024)) {
+      throw new ApiError({ status: 400, title: 'Nomor, tanggal, dan berkas PDF/JPG/PNG maksimal 5 MB wajib diisi' })
+    }
+    item.beritaAcara = { nomor, tanggal, url, ukuran, nama: String(payload.nama ?? 'berita-acara'), diunggahPada: nowIso(), diunggahOleh: user.nama }
     return item as T
   }
   const disposalDetail = path.match(/^\/disposals\/([^/]+)$/)
@@ -1186,6 +1535,7 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
 
     // Diterapkan sebelum status berubah agar penolakan tidak meninggalkan data setengah jadi.
     if (module === 'PEMELIHARAAN' && action === 'SELESAIKAN') selesaikanPemeliharaan(item.id, user.nama)
+    if (module === 'PENGHAPUSAN' && action === 'SELESAIKAN') selesaikanPenghapusan(item.id, user.nama)
 
     const target = transitionTarget(action)
     assignWorkflowStatus(module, item, target)
@@ -1213,226 +1563,22 @@ export async function mockRequest<T>(req: MockRequestInit): Promise<T> {
     return normalizeWorkflowItem(module, item) as T
   }
 
-  /* ── Penatausahaan ───────────────────────────────────────── */
-    /* ─────────────────────── Kodefikasi Barang (Permendagri 108/2016) ─────────────────────── */
-  if (path === '/kodefikasi-barang' && method === 'GET') {
-    const q = String(query.q ?? '').toLowerCase().trim()
-    const level = String(query.level ?? '')
-    const parentId = String(query.parentId ?? '')
-    const aktif = String(query.aktif ?? '')
-    let filtered = kodefikasiBarang.filter((item) => {
-      if (q && !item.kode.toLowerCase().includes(q) && !item.nama.toLowerCase().includes(q)) return false
-      if (level && item.level !== level) return false
-      if (parentId && item.parentId !== parentId) return false
-      if (aktif !== '' && String(item.aktif) !== aktif) return false
-      return true
-    })
-    filtered = sortBy(filtered, query.sort ?? 'kode,asc', 'kode')
-    return paginate(filtered, query) as T
+  /* ─────────────────────── Kodefikasi Barang (Permendagri 108/2016) ─────────────────────── */
+  if (path.startsWith('/kodefikasi-barang')) {
+    const { role } = toAuthUser(usernameFromToken(token))
+    const hasil = mockKodefikasi(method, path, payload, query, role)
+    return (Array.isArray(hasil) && path === '/kodefikasi-barang' ? paginate(hasil, query) : hasil) as T
   }
 
-  if (path === '/kodefikasi-barang/tree' && method === 'GET') {
-    const roots = kodefikasiBarang.filter((item) => !item.parentId)
-    const byParent = new Map<string, KodefikasiBarang[]>()
-    for (const item of kodefikasiBarang) {
-      if (item.parentId) {
-        const children = byParent.get(item.parentId) ?? []
-        children.push(item)
-        byParent.set(item.parentId, children)
-      }
-    }
-    const buildTree = (item: KodefikasiBarang): KodefikasiBarangTree => ({
-      ...item,
-      children: (byParent.get(item.id) ?? []).map(buildTree),
-    })
-    return roots.map(buildTree) as T
+  if (path.startsWith('/inventory/')) {
+    const user = toAuthUser(usernameFromToken(token))
+    const hasil = mockOpname(method, path, payload, query, user)
+    if (!Array.isArray(hasil)) return hasil as T
+    const urutan = path === '/inventory/rooms' ? 'terakhirOpname,desc' : 'deadline,asc'
+    return paginate(sortBy(hasil, query.sort ?? urutan, 'id' as never), query) as T
   }
-
-  if (path === '/kodefikasi-barang/levels' && method === 'GET') {
-    return KODEFIKASI_LEVEL_ORDER.map((level, index) => ({
-      level,
-      label: KODEFIKASI_LEVEL_LABEL[level],
-      index,
-    })) as T
-  }
-
-  const kodefikasiPath = path.match(/^\/kodefikasi-barang\/([^/]+)$/)
-  if (kodefikasiPath && method === 'GET') {
-    const item = kodefikasiBarang.find((k) => k.id === kodefikasiPath[1])
-    if (!item) throw new ApiError({ status: 404, title: 'Kodefikasi tidak ditemukan' })
-    return item as T
-  }
-
-  if (kodefikasiPath && (method === 'PUT' || method === 'PATCH')) {
-    const item = kodefikasiBarang.find((k) => k.id === kodefikasiPath[1])
-    if (!item) throw new ApiError({ status: 404, title: 'Kodefikasi tidak ditemukan' })
-    const updates = payload as unknown as KodefikasiBarangUpdate
-    if (updates.parentId !== undefined && updates.parentId === item.id) {
-      throw new ApiError({ status: 400, title: 'Tidak dapat menjadi parent dari diri sendiri' })
-    }
-    Object.assign(item, updates)
-    item.updatedAt = nowIso()
-    return item as T
-  }
-
-  if (path === '/kodefikasi-barang' && method === 'POST') {
-    const input = payload as unknown as KodefikasiBarangCreate
-    if (!input.kode?.trim() || !input.nama?.trim() || !input.level) {
-      throw new ApiError({ status: 400, title: 'Kode, nama, dan level wajib diisi.' })
-    }
-    if (kodefikasiBarang.some((k) => k.kode === input.kode)) {
-      throw new ApiError({ status: 409, title: 'Kode rekening sudah digunakan.' })
-    }
-    if (input.parentId && !kodefikasiBarang.some((k) => k.id === input.parentId)) {
-      throw new ApiError({ status: 400, title: 'Parent tidak ditemukan.' })
-    }
-    const parent = input.parentId ? kodefikasiBarang.find((k) => k.id === input.parentId) : null
-    const parentPath = parent ? parent.path : ''
-    const path = parentPath ? parentPath + '/' + input.kode : input.kode
-    const levelIndex = KODEFIKASI_LEVEL_ORDER.indexOf(input.level)
-    const maxLevelIndex = KODEFIKASI_LEVEL_ORDER.length - 1
-    const isLeaf = levelIndex === maxLevelIndex
-    const now = nowIso()
-    const created: KodefikasiBarang = {
-      id: `kfb-${Date.now()}`,
-      kode: input.kode,
-      nama: input.nama,
-      level: input.level,
-      parentId: input.parentId ?? null,
-      path,
-      isLeaf,
-      aktif: input.aktif ?? true,
-      uraian: input.uraian,
-      satuan: input.satuan,
-      createdAt: now,
-      updatedAt: now,
-      createdBy: 'Sistem',
-    }
-    kodefikasiBarang.push(created)
-    return created as T
-  }
-
-  if (path.match(/^\/kodefikasi-barang\/([^/]+)$/) && method === 'DELETE') {
-    const id = path.match(/^\/kodefikasi-barang\/([^/]+)$/)![1]
-    const item = kodefikasiBarang.find((k) => k.id === id)
-    if (!item) throw new ApiError({ status: 404, title: 'Kodefikasi tidak ditemukan' })
-    const hasChildren = kodefikasiBarang.some((k) => k.parentId === id)
-    if (hasChildren) {
-      throw new ApiError({ status: 400, title: 'Tidak dapat menghapus kodefikasi yang masih memiliki anak.' })
-    }
-    const idx = kodefikasiBarang.findIndex((k) => k.id === id)
-    kodefikasiBarang.splice(idx, 1)
-    return undefined as T
-  }
-
-  if (path === '/kodefikasi-barang/export' && method === 'GET') {
-    const lines: string[] = []
-    lines.push('id,kode,nama,level,parentId,path,isLeaf,aktif,uraian,satuan,createdAt,updatedAt,createdBy')
-    for (const item of kodefikasiBarang) {
-      lines.push([
-        item.id,
-        item.kode,
-        `"${item.nama.replace(/"/g, '""')}"`,
-        item.level,
-        item.parentId ?? '',
-        item.path,
-        item.isLeaf,
-        item.aktif,
-        item.uraian ?? '',
-        item.satuan ?? '',
-        item.createdAt,
-        item.updatedAt,
-        item.createdBy ?? '',
-      ].join(','))
-    }
-    return { csv: lines.join('\n'), filename: `kodefikasi-barang-${new Date().toISOString().slice(0, 10)}.csv` } as T
-  }
-
-  if (path === '/kodefikasi-barang/import' && method === 'POST') {
-    const csv = String(payload.csv ?? '')
-    const rows = csv.split('\n').filter((line, i) => i > 0 && line.trim())
-    const errors: Array<{ baris: number; pesan: string }> = []
-    let imported = 0
-    let skipped = 0
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i]
-      const cols = row.split(',')
-      if (cols.length < 4) {
-        errors.push({ baris: i + 2, pesan: 'Kolom tidak cukup (kode, nama, level, [parentId]).' })
-        skipped++
-        continue
-      }
-      const [kode, nama, level] = cols.map((c) => c.replace(/^"|"$/g, '').trim())
-      const parentId = cols[3]?.replace(/^"|"$/g, '').trim() || null
-      if (!kode || !nama || !level) {
-        errors.push({ baris: i + 2, pesan: 'Kode, nama, dan level wajib diisi.' })
-        skipped++
-        continue
-      }
-      if (!KODEFIKASI_LEVEL_ORDER.includes(level as KodefikasiBarang['level'])) {
-        errors.push({ baris: i + 2, pesan: 'Level tidak valid.' })
-        skipped++
-        continue
-      }
-      if (kodefikasiBarang.some((k) => k.kode === kode)) {
-        errors.push({ baris: i + 2, pesan: 'Kode duplikat.' })
-        skipped++
-        continue
-      }
-      if (parentId && !kodefikasiBarang.some((k) => k.id === parentId)) {
-        errors.push({ baris: i + 2, pesan: 'Parent tidak ditemukan.' })
-        skipped++
-        continue
-      }
-      const parent = parentId ? kodefikasiBarang.find((k) => k.id === parentId) : null
-      const parentPath = parent ? parent.path : ''
-      const path = parentPath ? parentPath + '/' + kode : kode
-      const levelIndex = KODEFIKASI_LEVEL_ORDER.indexOf(level as KodefikasiLevel)
-      const maxLevelIndex = KODEFIKASI_LEVEL_ORDER.length - 1
-      const isLeaf = levelIndex === maxLevelIndex
-      const now = nowIso()
-      kodefikasiBarang.push({
-        id: `kfb-${Date.now()}-${i}`,
-        kode,
-        nama,
-        level: level as KodefikasiLevel,
-        parentId,
-        path,
-        isLeaf,
-        aktif: true,
-        uraian: cols[4]?.replace(/^"|"$/g, '').trim() || undefined,
-        satuan: cols[5]?.replace(/^"|"$/g, '').trim() || undefined,
-        createdAt: now,
-        updatedAt: now,
-        createdBy: 'Import CSV',
-      })
-      imported++
-    }
-    return { total: rows.length, imported, skipped, errors } as unknown as T
-  }
-
-if (path === '/inventory/rooms') return paginate(listModule(roomInventories, 'terakhirOpname,desc'), query) as T
-  if (path === '/inventory/opname') return paginate(listModule(opnameSessions, 'deadline,asc'), query) as T
 
   /* ── Master data ─────────────────────────────────────────── */
-  if (path === '/master/skpd' && method === 'POST') {
-    const input = payload as unknown as SkpdCreate
-    if (!input.kode?.trim() || !input.nama?.trim() || !input.singkatan?.trim()) {
-      throw new ApiError({ status: 400, title: 'Data SKPD belum lengkap', detail: 'Kode, nama, dan singkatan wajib diisi.' })
-    }
-    if (skpdList.some((item) => item.kode.toLowerCase() === input.kode.trim().toLowerCase())) {
-      throw new ApiError({ status: 409, title: 'Kode SKPD sudah digunakan' })
-    }
-    const created = {
-      ...input,
-      id: `skpd-${String(skpdList.length + 1).padStart(2, '0')}`,
-      jumlahAset: 0,
-      nilaiAset: 0,
-      aktif: true,
-    }
-    skpdList.push(created)
-    return created as T
-  }
   if (path === '/master/locations' && method === 'POST') {
     const input = payload as unknown as LocationCreate
     if (!input.nama?.trim() || !input.skpdNama?.trim() || !input.jenis) {
@@ -1444,24 +1590,31 @@ if (path === '/inventory/rooms') return paginate(listModule(roomInventories, 'te
     } catch (err) {
       throw new ApiError({ status: 400, title: 'Koordinat lokasi tidak valid', detail: (err as Error).message })
     }
+    const unit = input.unitId ? unitOrganisasi.find((u) => u.id === input.unitId) : undefined
+    if (input.unitId && (!unit || skpdDariUnit(unit.kode)?.nama !== input.skpdNama)) {
+      throw new ApiError({ status: 400, title: 'Unit kuasa bukan milik SKPD yang dipilih' })
+    }
     const created = {
       ...input,
       id: `loc-${String(locations.length + 1).padStart(3, '0')}`,
       alamat: input.alamat?.trim() ?? '',
       koordinat,
     }
+    isiUnitLokasi(created)
     locations.push(created)
     return created as T
   }
   if (path === '/master/funding-sources' && method === 'POST') {
     const input = payload as unknown as FundingSourceCreate
-    if (!input.kode?.trim() || !input.nama?.trim() || !Number.isInteger(input.tahun) || input.pagu < 0 || input.realisasi < 0) {
-      throw new ApiError({ status: 400, title: 'Data sumber dana belum lengkap', detail: 'Kode, nama, tahun, pagu, dan realisasi harus diisi dengan nilai yang valid.' })
+    const dianggarkan = berpagu(input.jenis)
+    const paguSah = !dianggarkan || (Number.isFinite(input.pagu) && input.pagu > 0)
+    if (!input.kode?.trim() || !input.nama?.trim() || !Number.isInteger(input.tahun) || !(input.jenis in CARA_PEROLEHAN_LABEL) || !paguSah) {
+      throw new ApiError({ status: 400, title: 'Data sumber dana belum lengkap', detail: 'Kode, nama, tahun, dan cara perolehan wajib diisi. Sumber yang dianggarkan juga wajib punya pagu.' })
     }
     if (fundingSources.some((item) => item.kode.toLowerCase() === input.kode.trim().toLowerCase() && item.tahun === input.tahun)) {
       throw new ApiError({ status: 409, title: 'Kode sumber dana untuk tahun tersebut sudah digunakan' })
     }
-    const created = { ...input, id: `fd-${String(fundingSources.length + 1).padStart(2, '0')}` }
+    const created = { ...input, pagu: dianggarkan ? input.pagu : 0, realisasi: 0, id: `fd-${Date.now().toString(36)}` }
     fundingSources.push(created)
     return created as T
   }
@@ -1492,21 +1645,26 @@ if (path === '/inventory/rooms') return paginate(listModule(roomInventories, 'te
       }
       komptabilitasConfig.pemeliharaanMatriks = structuredClone(matriks)
     }
-    komptabilitasConfig.ambangNilai = Math.round(ambang)
+    komptabilitasConfig.ambangNilai = bulatSen(ambang)
     komptabilitasConfig.aturan = aturan
     komptabilitasConfig.diperbaruiPada = nowIso()
     komptabilitasConfig.diperbaruiOleh = usernameFromToken(token)
     return komptabilitasConfig as T
   }
+  if (path.startsWith('/master/umur-ekonomis')) {
+    return mockUmurEkonomis(method, path, payload, toAuthUser(usernameFromToken(token))) as T
+  }
   if (path === '/master/komptabilitas') return komptabilitasConfig as T
-  if (path === '/master/skpd') return paginate(skpdList, query) as T
+  if (path === '/master/skpd') return paginate([...skpdList].sort((a, b) => a.kode.localeCompare(b.kode)), query) as T
   if (path === '/master/locations') return paginate(locations, query) as T
-  if (path === '/master/funding-sources') return fundingSources as T
+  if (path === '/master/funding-sources') {
+    const realisasi = realisasiSumberDana()
+    return fundingSources.map((f) => ({ ...f, realisasi: realisasi.get(`${f.nama}|${f.tahun}`) ?? 0 })) as T
+  }
   if (path === '/master/kib') {
-    return Object.entries(KIB_REF).map(([letter, ref]) => ({
-      ...ref,
-      jumlah: assets.filter((a) => a.kib === letter).length,
-    })) as T
+    const jumlah: Record<string, number> = {}
+    for (const a of assets) jumlah[a.kib] = (jumlah[a.kib] ?? 0) + 1
+    return Object.entries(KIB_REF).map(([letter, ref]) => ({ ...ref, jumlah: jumlah[letter] ?? 0 })) as T
   }
 
   /* ── Pengguna ────────────────────────────────────────────── */
@@ -1632,14 +1790,37 @@ if (path === '/inventory/rooms') return paginate(listModule(roomInventories, 'te
    * Mutasi difilter memakai filter aset yang sama agar laporan konsisten
    * dengan daftar aset. Saat backend Spring Boot siap, endpoint ini dapat
    * diganti dengan proyeksi laporan tanpa mengubah kontrak frontend. */
-  if (path === '/reports/mutations' && method === 'GET') {
-    const assetIds = new Set(filterAssets(query).map((asset) => asset.id))
-    const dari = String(query.dari ?? '')
-    const sampai = String(query.sampai ?? '')
-    let list = mutations.filter((mutation) => assetIds.has(mutation.assetId))
-    if (dari) list = list.filter((mutation) => mutation.tanggal.slice(0, 10) >= dari)
-    if (sampai) list = list.filter((mutation) => mutation.tanggal.slice(0, 10) <= sampai)
-    return sortBy(list, query.sort ?? 'tanggal,desc', 'tanggal') as T
+  if (path === '/reports/mutations' && method === 'GET') return mutasiLaporan(query) as T
+
+  if (path === '/reports/dokumen' && method === 'GET') {
+    const teks = (nama: string) => String(query[nama] ?? '') || undefined
+    const jenis = (teks('jenis') ?? 'REKAP_BMD') as LaporanJenis
+    const filter: LaporanFilter = {
+      skpdId: teks('skpdId'), kib: teks('kib'), tahun: teks('tahun'), tahunDari: teks('tahunDari'),
+      tahunSampai: teks('tahunSampai'), tahunPelaporan: teks('tahunPelaporan'), dari: teks('dari'), sampai: teks('sampai'),
+    }
+    const user = toAuthUser(usernameFromToken(token))
+    let pejabat: PejabatDaerah | undefined
+    try {
+      pejabat = (mockSetupRequest('GET', '/settings/instansi', {}, user.role) as PengaturanInstansi).pejabat
+    } catch {
+      pejabat = undefined
+    }
+    // Rentang tahun perolehan pada laporan penyusutan menggantikan filter satu tahun.
+    const tahunAset = jenis === 'PENYUSUTAN' && (filter.tahunDari || filter.tahunSampai) ? undefined : filter.tahun
+    return buildLaporan(jenis, {
+      assets: filterAssets({ skpdId: filter.skpdId, kib: filter.kib, tahun: tahunAset }),
+      mutations: mutasiLaporan({ skpdId: filter.skpdId, kib: filter.kib, tahun: filter.tahun, dari: filter.dari, sampai: filter.sampai }),
+      opname: mockOpname('GET', '/inventory/opname', {}, {}, user) as OpnameSession[],
+      utilizations,
+      disposals,
+      maintenance: maintenances,
+      skpdList,
+      pejabat,
+      filter,
+      generatedAt: new Date(),
+      batasBaris: BATAS_BARIS_LAPORAN,
+    }) as T
   }
 
   /* ── Ekspor (dummy) ──────────────────────────────────────── */
@@ -1653,6 +1834,32 @@ if (path === '/inventory/rooms') return paginate(listModule(roomInventories, 'te
     detail: `Mock API belum memiliki handler untuk ${method} ${path}.`,
   })
 }
+
+/** Satu pengajuan mutasi dan satu reklasifikasi berjalan, dibuat lewat jalur yang sama dengan pengguna. */
+function semaiPengajuan(): void {
+  const pengurus = users.find((u) => u.username === 'pengurus')
+  if (!pengurus) return
+  const bebas = (a: Asset) =>
+    a.skpdNama === pengurus.skpdNama && a.kib === 'B' && a.status === 'AKTIF' && !disposals.some((d) => d.asetId === a.id)
+  const dipindah = assets.find((a) => bebas(a) && a.kondisi === 'BAIK')
+  const rusak = assets.find((a) => bebas(a) && a.kondisi === 'RUSAK_BERAT')
+    ?? assets.find((a) => bebas(a) && a.kondisi === 'RUSAK_RINGAN' && a !== dipindah)
+  const token = buatToken(pengurus)
+  const kirim = (path: string, body: unknown) => void mockRequest({ method: 'POST', path, body, token })
+  if (dipindah) {
+    kirim('/mutasi', {
+      jenis: 'INTERNAL', assetIds: [dipindah.id], skpdId: dipindah.skpdId, lokasiId: dipindah.lokasiId,
+      ruangan: 'Ruang Pelayanan', tanggal: hariIni(), alasan: 'Penataan ulang ruang kerja',
+    })
+  }
+  if (rusak) {
+    kirim('/reklasifikasi', {
+      assetId: rusak.id, sebab: 'RUSAK_BERAT', tujuan: 'ASET_LAINNYA',
+      dokumen: { jenis: 'Berita acara pemeriksaan perubahan kondisi fisik', nomor: 'BA/RB/001', tanggal: hariIni() },
+    })
+  }
+}
+semaiPengajuan()
 
 export type { AssetMutation, Disposal, Maintenance, Procurement, RkbmdItem, Utilization }
 

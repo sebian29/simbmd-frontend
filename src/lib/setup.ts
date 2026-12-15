@@ -13,6 +13,9 @@ export interface InstansiProfil {
   /** Nama daerah tanpa kata Provinsi, Kabupaten, atau Kota. */
   namaDaerah: string
   provinsi: string
+  /** Kode wilayah 2 digit untuk kode lokasi barang. Kabupaten/kota dikosongkan pada tingkat provinsi. */
+  kodeProvinsi: string
+  kodeKabKota: string
   ibuKota: string
   alamat: string
   kodePos: string
@@ -65,6 +68,8 @@ export const profilKosong = (): InstansiProfil => ({
   tingkat: 'KABUPATEN',
   namaDaerah: '',
   provinsi: '',
+  kodeProvinsi: '',
+  kodeKabKota: '',
   ibuKota: '',
   alamat: '',
   kodePos: '',
@@ -129,6 +134,9 @@ export function galatProfil(p: InstansiProfil): string[] {
   if (!(p.tingkat in TINGKAT_LABEL)) g.push('Tingkat pemerintahan belum dipilih.')
   if (kosong(p.namaDaerah)) g.push('Nama daerah wajib diisi.')
   if (kosong(p.provinsi)) g.push('Provinsi wajib diisi.')
+  const duaDigit = (v: string | undefined) => /^\d{2}$/.test((v ?? '').trim())
+  if (!duaDigit(p.kodeProvinsi)) g.push('Kode provinsi harus 2 digit.')
+  if (p.tingkat !== 'PROVINSI' && !duaDigit(p.kodeKabKota)) g.push('Kode kabupaten/kota harus 2 digit.')
   if (kosong(p.ibuKota)) g.push('Ibu kota atau tempat penandatanganan wajib diisi.')
   if (kosong(p.alamat)) g.push('Alamat kantor wajib diisi.')
   if (kosong(p.telepon)) g.push('Nomor telepon wajib diisi.')

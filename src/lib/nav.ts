@@ -38,8 +38,8 @@ export const navGroups: NavGroup[] = [
     label: 'Penatausahaan',
     items: [
       { label: 'KIR & Opname', path: '/penatausahaan', icon: 'archive', description: 'Kartu inventaris ruangan & sensus' },
+      { label: 'Mutasi Barang', path: '/mutasi', icon: 'activity', description: 'Perpindahan antar SKPD dan ruangan' },
       { label: 'Reklasifikasi', path: '/reklasifikasi', icon: 'sliders', description: 'Perpindahan penggolongan barang' },
-      { label: 'Tutup Buku', path: '/tutup-buku', icon: 'lock', description: 'Penutupan tahun dan saldo awal' },
     ],
   },
   {
@@ -53,7 +53,7 @@ export const navGroups: NavGroup[] = [
     label: 'Referensi',
     items: [
       { label: 'Master Data', path: '/master', icon: 'database', description: 'SKPD, lokasi, sumber dana' },
-      { label: 'Komptabilitas', path: '/komptabilitas', icon: 'sliders', description: 'Ambang & aturan intra/ekstrakomptabel' },
+      { label: 'Komptabilitas', path: '/komptabilitas', icon: 'sliders', description: 'Ambang, aturan klasifikasi, dan matriks pemeliharaan' },
     ],
   },
   {
@@ -61,6 +61,7 @@ export const navGroups: NavGroup[] = [
     items: [
       { label: 'Pengguna & Peran', path: '/pengguna', icon: 'users', description: 'Manajemen akses', roles: ['SUPER_ADMIN', 'ADMIN_BMD'] },
       { label: 'Pengaturan', path: '/pengaturan', icon: 'settings', description: 'Konfigurasi aplikasi & API' },
+      { label: 'Bantuan', path: '/bantuan', icon: 'info', description: 'Tutorial, tanya jawab, dan versi' },
     ],
   },
 ]

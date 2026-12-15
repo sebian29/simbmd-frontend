@@ -2,7 +2,7 @@
   import { instansi } from '$lib/stores/instansi.svelte'
   import KopSurat from './KopSurat.svelte'
   import type { LaporanColumn, LaporanDokumen, LaporanRow } from '$lib/utils/laporan'
-  import { formatDate, formatDateTime, formatNumber, formatPercent, formatRupiah } from '$lib/utils/format'
+  import { formatDate, formatDateTime, formatNominal, formatNumber, formatPercent } from '$lib/utils/format'
 
   interface Props {
     dokumen: LaporanDokumen
@@ -16,7 +16,8 @@
     if (value === '') return ''
     switch (column.format) {
       case 'currency':
-        return formatRupiah(Number(value))
+        // Satuan sudah tertulis di judul kolom, jadi angkanya tidak diawali "Rp".
+        return formatNominal(Number(value))
       case 'number':
         return formatNumber(Number(value))
       case 'percent':
@@ -28,6 +29,9 @@
     }
   }
 
+  /** Kolom berisi nomor panjang tanpa spasi, jadi boleh dipotong di mana saja. */
+  const SANDI = /kode|register|nibar|nomor/i
+
   const align = (column: LaporanColumn): string => column.align ?? 'left'
 
   const formatTotalCell = (value: LaporanRow[string], column: LaporanColumn): string => {
@@ -36,7 +40,7 @@
   }
 </script>
 
-<div class="lap-doc">
+<div class="lap-doc" class:lap-doc--lanskap={dokumen.lanskap}>
   {#if instansi.profil}
     <KopSurat profil={instansi.profil} unit={dokumen.unit} unitAlamat={dokumen.unitAlamat} unitTelepon={dokumen.unitTelepon} />
   {/if}
@@ -89,12 +93,19 @@
               <th style={`width:${column.width ?? 'auto'};text-align:${align(column)}`}>{column.label}</th>
             {/each}
           </tr>
+          {#if table.nomorKolom}
+            <tr class="lap-nomor-kolom">
+              {#each table.columns as column, i (column.key)}
+                <th>{i + 1}</th>
+              {/each}
+            </tr>
+          {/if}
         </thead>
         <tbody>
           {#each table.rows as row, rowIndex (rowIndex)}
-            <tr>
+            <tr class:lap-merah={row.merah}>
               {#each table.columns as column (column.key)}
-                <td style={`text-align:${align(column)}`} class:lap-strong={column.strong} class:lap-nowrap={column.format === 'currency'}>
+                <td style={`text-align:${align(column)}`} class:lap-strong={column.strong} class:lap-sandi={SANDI.test(column.key)} class:lap-nowrap={column.format === 'currency' || column.format === 'number'}>
                   {formatCell(row[column.key], column)}
                 </td>
               {/each}
@@ -111,7 +122,7 @@
           <tfoot>
             <tr class="lap-total-row">
               {#each table.columns as column (column.key)}
-                <td style={`text-align:${align(column)}`} class:lap-nowrap={column.format === 'currency'}>{formatTotalCell(table.totals[column.key], column)}</td>
+                <td style={`text-align:${align(column)}`} class:lap-nowrap={column.format === 'currency' || column.format === 'number'}>{formatTotalCell(table.totals[column.key], column)}</td>
               {/each}
             </tr>
           </tfoot>
@@ -309,7 +320,8 @@
     width: 100%;
     border-collapse: collapse;
     font-size: 7.9pt;
-    table-layout: fixed;
+    /* Kolom mengikuti panjang angka, jadi nominal besar tidak keluar dari selnya. */
+    table-layout: auto;
   }
 
   .lap-table th,
@@ -317,7 +329,10 @@
     border: 1px solid #000000;
     padding: 3px 4px;
     vertical-align: top;
-    word-break: break-word;
+    overflow-wrap: break-word;
+  }
+
+  .lap-table td.lap-sandi {
     overflow-wrap: anywhere;
   }
 
@@ -334,6 +349,37 @@
   .lap-table tfoot td {
     background: #eef2f8;
     font-weight: bold;
+  }
+
+  /* Nama barang dan kode register dipisah baris. */
+  .lap-table tbody td:not(.lap-nowrap) {
+    white-space: pre-line;
+  }
+
+  .lap-table tbody tr.lap-merah td {
+    color: #c00000;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .lap-nomor-kolom th {
+    text-align: center !important;
+    font-weight: normal;
+    padding-block: 0;
+  }
+
+  .lap-doc--lanskap {
+    page: lanskap;
+    max-width: 1180px;
+  }
+
+  .lap-doc--lanskap .lap-table {
+    font-size: 7pt;
+  }
+
+  .lap-doc--lanskap .lap-table th,
+  .lap-doc--lanskap .lap-table td {
+    padding-inline: 2px;
   }
 
   .lap-strong {
@@ -429,6 +475,11 @@
   }
 
   /* Cetak */
+  @page lanskap {
+    size: A4 landscape;
+    margin: 8mm;
+  }
+
   @media print {
     .lap-doc {
       padding: 0 !important;
@@ -441,7 +492,11 @@
       page-break-before: always;
     }
 
-    .lap-table {
+    .lap-doc--lanskap .lap-table {
+      font-size: 6.6pt !important;
+    }
+
+    .lap-doc:not(.lap-doc--lanskap) .lap-table {
       font-size: 7.4pt !important;
     }
 

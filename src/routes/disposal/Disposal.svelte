@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { registerRingkas } from '$lib/kode-register'
   import { api } from '$lib/api'
   import { createPager } from '$lib/utils/pager.svelte'
   import type { Disposal } from '$lib/types'
@@ -10,6 +11,7 @@
   import StatusBadge from '$lib/components/StatusBadge.svelte'
   import Icon from '$lib/components/Icon.svelte'
   import WorkflowActionBar from '$lib/components/WorkflowActionBar.svelte'
+  import PenghapusanForm from '$lib/components/PenghapusanForm.svelte'
 
   const pager = createPager<Disposal>((query) => api.disposal.list(query), { sort: 'tanggalUsulan,desc' })
 
@@ -46,6 +48,13 @@
   }
 
   const reload = () => pager.load({ q: qDebounced, status })
+
+  let showForm = $state(false)
+  const tersimpan = () => {
+    showForm = false
+    pager.setPage(0)
+    void reload()
+  }
 </script>
 
 <PageHeader
@@ -55,6 +64,9 @@
   breadcrumbs={[{ label: 'Beranda', href: '#/' }, { label: 'Penghapusan' }]}
 >
   <span class="badge badge--brand">{formatNumber(pager.total)} usulan</span>
+  <button class="btn btn--primary btn--sm" onclick={() => (showForm = true)}>
+    <Icon name="plus" size={15} /> Tambah Usulan
+  </button>
 </PageHeader>
 
 <div class="permendagri-note mb-16">
@@ -112,7 +124,7 @@
         </td>
         <td>
           <div class="truncate" style="max-width:220px">{item.asetNama}</div>
-          <div class="text-xs text-muted mono">{item.kodeRegister}</div>
+          <div class="text-xs text-muted mono" title={item.kodeRegister}>{registerRingkas(item.kodeRegister)}</div>
         </td>
         <td><span class="badge badge--outline badge--sm">{CARA[item.cara]}</span></td>
         <td class="text-right nowrap primary">{formatRupiah(item.nilaiBuku)}</td>
@@ -139,3 +151,7 @@
 
   <Pagination page={pager.page} size={pager.size} total={pager.total} onchange={(p) => pager.setPage(p)} onsize={(s) => pager.setSize(s)} />
 </div>
+
+{#if showForm}
+  <PenghapusanForm onclose={() => (showForm = false)} onsaved={tersimpan} />
+{/if}

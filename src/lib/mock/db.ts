@@ -11,17 +11,17 @@ import type {
   DashboardAlert,
   DashboardSummary,
   Disposal,
+  CaraPerolehan,
   FundingSource,
   KibCode,
   KomptabilitasConfig,
   Location,
   Maintenance,
   NilaiKomponen,
-  OpnameSession,
   Procurement,
   RkbmdItem,
-  RoomInventory,
   Skpd,
+  UnitOrganisasi,
   Utilization,
   WorkflowHistoryEntry,
   WorkflowStatus,
@@ -30,18 +30,17 @@ import type {
 import type { PosAset } from '$lib/types'
 import { POS_NON_KIB_LABEL, posAset } from '$lib/reklasifikasi'
 import { KIB_REF } from '$lib/types'
+import { segarkanPenyusutan } from '$lib/penyusutan'
+import { halanganPemeliharaan } from '$lib/rkbmd'
+import { kibDariKode } from '$lib/reklasifikasi'
+import { hitungTambahanUmur } from '$lib/pemeliharaan'
 import { DEFAULT_KOMPTABILITAS_CONFIG, klasifikasiKomptabilitas } from '$lib/utils/komptabilitas'
+import { mulberry32, pembuatAset } from './aset-contoh'
+import { UKURAN_DATA, bacaUkuranData, laporKemajuan } from './dataset'
 
 /* ------------ Dashboard ------------ */
 
-const mulberry32 = (seed: number) => () => {
-  let t = (seed += 0x6d2b79f5)
-  t = Math.imul(t ^ (t >>> 15), t | 1)
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-  return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-}
-
-const rnd = mulberry32(470_2021)
+const rnd = mulberry32(20_211_213)
 const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)]
 const int = (min: number, max: number) => Math.floor(rnd() * (max - min + 1)) + min
 const money = (min: number, max: number) => Math.round((rnd() * (max - min) + min) / 1000) * 1000
@@ -160,18 +159,19 @@ export const pecahKomponen = (total: number): NilaiKomponen => {
 /* ─────────────────────────── Master SKPD ─────────────────────────── */
 
 export const skpdList: Skpd[] = [
-  ['1.01', 'Dinas Pendidikan', 'DISDIK', 'Drs. H. Ahmad Fauzi, M.Pd.'],
-  ['1.02', 'Dinas Kesehatan', 'DINKES', 'dr. Hj. Siti Rahmawati, M.Kes.'],
-  ['1.03', 'Dinas Pekerjaan Umum dan Penataan Ruang', 'DPUPR', 'Ir. Bambang Sutrisno, M.T.'],
-  ['1.04', 'Dinas Sosial', 'DINSOS', 'Drs. Agus Salim, M.Si.'],
-  ['1.05', 'Sekretariat Daerah', 'SETDA', 'Drs. H. Mulyadi, M.M.'],
-  ['1.06', 'Badan Pengelolaan Keuangan dan Aset Daerah', 'BPKAD', 'Hj. Nurhayati, S.E., M.Ak.'],
-  ['1.07', 'Dinas Perhubungan', 'DISHUB', 'Ir. Hendra Wijaya'],
-  ['1.08', 'Dinas Lingkungan Hidup', 'DLH', 'Dewi Kartika, S.T., M.Sc.'],
-  ['1.09', 'Satuan Polisi Pamong Praja', 'SATPOLPP', 'Drs. Sugiyanto, M.H.'],
-  ['1.10', 'Dinas Komunikasi dan Informatika', 'DISKOMINFO', 'Rizky Pratama, S.Kom., M.T.'],
+  ['01.01.01', 'Dinas Pendidikan', 'DISDIK', 'Drs. H. Ahmad Fauzi, M.Pd.'],
+  ['01.02.01', 'Dinas Kesehatan', 'DINKES', 'dr. Hj. Siti Rahmawati, M.Kes.'],
+  ['01.03.01', 'Dinas Pekerjaan Umum dan Penataan Ruang', 'DPUPR', 'Ir. Bambang Sutrisno, M.T.'],
+  ['01.06.01', 'Dinas Sosial', 'DINSOS', 'Drs. Agus Salim, M.Si.'],
+  ['04.01.01', 'Sekretariat Daerah', 'SETDA', 'Drs. H. Mulyadi, M.M.'],
+  ['04.02.01', 'Badan Pengelolaan Keuangan dan Aset Daerah', 'BPKAD', 'Hj. Nurhayati, S.E., M.Ak.'],
+  ['02.09.01', 'Dinas Perhubungan', 'DISHUB', 'Ir. Hendra Wijaya'],
+  ['02.05.01', 'Dinas Lingkungan Hidup', 'DLH', 'Dewi Kartika, S.T., M.Sc.'],
+  ['01.05.01', 'Satuan Polisi Pamong Praja', 'SATPOLPP', 'Drs. Sugiyanto, M.H.'],
+  ['02.10.01', 'Dinas Komunikasi dan Informatika', 'DISKOMINFO', 'Rizky Pratama, S.Kom., M.T.'],
 ].map(([kode, nama, singkatan, kepala], i) => ({
   id: `skpd-${String(i + 1).padStart(2, '0')}`,
+  parentId: `org-${kode.slice(0, 5)}`,
   kode,
   nama,
   singkatan,
@@ -188,6 +188,35 @@ export const skpdList: Skpd[] = [
   aktif: true,
 }))
 
+/** Level di luar SKPD. Nama urusan dan bidang adalah contoh; daftar resmi dimasukkan lewat impor. */
+export const unitOrganisasi: UnitOrganisasi[] = [
+  ['01', 'Urusan Wajib Pelayanan Dasar'],
+  ['02', 'Urusan Wajib Non Pelayanan Dasar'],
+  ['04', 'Unsur Penunjang'],
+  ['01.01', 'Pendidikan'],
+  ['01.02', 'Kesehatan'],
+  ['01.03', 'Pekerjaan Umum dan Penataan Ruang'],
+  ['01.05', 'Ketenteraman, Ketertiban Umum, dan Pelindungan Masyarakat'],
+  ['01.06', 'Sosial'],
+  ['02.05', 'Lingkungan Hidup'],
+  ['02.09', 'Perhubungan'],
+  ['02.10', 'Komunikasi dan Informatika'],
+  ['04.01', 'Sekretariat Daerah'],
+  ['04.02', 'Keuangan dan Aset'],
+].map(([kode, nama]) => ({
+  id: `org-${kode}`,
+  kode,
+  nama,
+  level: kode.length === 2 ? 'URUSAN' : 'BIDANG',
+  parentId: kode.length === 2 ? null : `org-${kode.slice(0, 2)}`,
+  aktif: true,
+}))
+
+const unitBaru = (kode: string, nama: string, parentId: string, level: 'KUASA' | 'SUB_KUASA'): string => {
+  unitOrganisasi.push({ id: `org-${kode}`, kode, nama, level, parentId, aktif: true })
+  return `org-${kode}`
+}
+
 /* ─────────────────────────── Lokasi ─────────────────────────── */
 
 const gedungNames = [
@@ -202,283 +231,277 @@ export const locations: Location[] = skpdList.flatMap((skpd, i) => {
     nama: `${gedungNames[(i + j) % gedungNames.length]} ${skpd.singkatan}`,
     alamat: `Jl. Merdeka No. ${10 + i * 3}, Kecamatan Kota, Kabupaten Sejahtera`,
     skpdNama: skpd.nama,
+    // Lokasi pertama adalah kantor pengguna barang; sisanya unit kuasa pengguna.
+    ...(j === 0
+      ? { kodeKuasa: '00000', kodeSubKuasa: '00000' }
+      : (() => {
+          const kode = `${skpd.kode}.${String(j).padStart(5, '0')}`
+          const unitNama = `${j === 1 ? 'Bidang Umum' : 'UPTD'} ${skpd.singkatan}`
+          return { unitId: unitBaru(kode, unitNama, skpd.id, 'KUASA'), unitNama, kodeKuasa: kode.slice(-5), kodeSubKuasa: '00000' }
+        })()),
     jenis: j === 0 ? 'GEDUNG' : j === 1 ? 'RUANGAN' : 'GUDANG',
     luas: int(24, 1200),
   }))
 })
 
-/* ─────────────────────────── Template aset per KIB ─────────────────────────── */
+unitBaru(`${skpdList[0].kode}.00001.00001`, 'SMP Negeri 1', `org-${skpdList[0].kode}.00001`, 'SUB_KUASA')
 
-interface Template {
-  nama: string
-  golongan: string
-  jenis: string
-  min: number
-  max: number
-  umur: number
-  satuanLuas?: string
-}
+/* Harus di atas pembuatan aset: kode rekening aset contoh dibaca dari daftar ini. */
+export const kodefikasiBarang: KodefikasiBarang[] = [
+  { id: 'kfb-00083', kode: '1.5.4', nama: 'Aset Lain-lain', level: 'KELOMPOK', parentId: 'kfb-00080', path: '1.5/1.5.4', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00084', kode: '1.5.4.01', nama: 'Aset Lain-lain', level: 'JENIS', parentId: 'kfb-00083', path: '1.5/1.5.4/1.5.4.01', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00091', kode: '1.3.4.01', nama: 'Jalan dan Jembatan', level: 'JENIS', parentId: 'kfb-00013', path: '1.3/1.3.4/1.3.4.01', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00092', kode: '1.3.4.02', nama: 'Bangunan Air', level: 'JENIS', parentId: 'kfb-00013', path: '1.3/1.3.4/1.3.4.02', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00093', kode: '1.3.4.03', nama: 'Instalasi', level: 'JENIS', parentId: 'kfb-00013', path: '1.3/1.3.4/1.3.4.03', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00094', kode: '1.3.4.04', nama: 'Jaringan', level: 'JENIS', parentId: 'kfb-00013', path: '1.3/1.3.4/1.3.4.04', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00015', kode: '1.3.6', nama: 'Konstruksi Dalam Pengerjaan', level: 'KELOMPOK', parentId: 'kfb-00001', path: '1.3/1.3.6', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00095', kode: '1.3.6.01', nama: 'Konstruksi Dalam Pengerjaan', level: 'JENIS', parentId: 'kfb-00015', path: '1.3/1.3.6/1.3.6.01', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00070', kode: '1.3.5', nama: 'Aset Tetap Lainnya', level: 'KELOMPOK', parentId: 'kfb-00001', path: '1.3/1.3.5', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00071', kode: '1.3.5.01', nama: 'Bahan Perpustakaan', level: 'JENIS', parentId: 'kfb-00070', path: '1.3/1.3.5/1.3.5.01', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00072', kode: '1.3.5.02', nama: 'Barang Bercorak Kesenian dan Olahraga', level: 'JENIS', parentId: 'kfb-00070', path: '1.3/1.3.5/1.3.5.02', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00080', kode: '1.5', nama: 'Aset Lainnya', level: 'AKUN', parentId: null, path: '1.5', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00081', kode: '1.5.3', nama: 'Aset Tak Berwujud', level: 'KELOMPOK', parentId: 'kfb-00080', path: '1.5/1.5.3', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00082', kode: '1.5.3.01', nama: 'Lisensi dan Perangkat Lunak', level: 'JENIS', parentId: 'kfb-00081', path: '1.5/1.5.3/1.5.3.01', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  /* Level 1: AKUN */
+  { id: 'kfb-00001', kode: '1.3', nama: 'Aset Tetap', level: 'AKUN', parentId: null, path: '1.3', isLeaf: false, uraian: 'Barang milik daerah untuk keperluan lebih dari satu tahun.', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00002', kode: '1.4', nama: 'Aset Tetap Lainnya', level: 'AKUN', parentId: null, path: '1.4', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  /* Level 2: KELOMPOK */
+  { id: 'kfb-00010', kode: '1.3.1', nama: 'Tanah', level: 'KELOMPOK', parentId: 'kfb-00001', path: '1.3/1.3.1', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00011', kode: '1.3.2', nama: 'Peralatan dan Mesin', level: 'KELOMPOK', parentId: 'kfb-00001', path: '1.3/1.3.2', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00012', kode: '1.3.3', nama: 'Gedung dan Bangunan', level: 'KELOMPOK', parentId: 'kfb-00001', path: '1.3/1.3.3', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00013', kode: '1.3.4', nama: 'Jalan, Jaringan, dan Irigasi', level: 'KELOMPOK', parentId: 'kfb-00001', path: '1.3/1.3.4', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00014', kode: '1.4.1', nama: 'Aset Tetap Lainnya', level: 'KELOMPOK', parentId: 'kfb-00002', path: '1.4/1.4.1', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  /* Level 3: JENIS */
+  { id: 'kfb-00020', kode: '1.3.2.01', nama: 'Peralatan Kantor', level: 'JENIS', parentId: 'kfb-00011', path: '1.3/1.3.2/1.3.2.01', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00021', kode: '1.3.2.02', nama: 'Peralatan Komputer', level: 'JENIS', parentId: 'kfb-00011', path: '1.3/1.3.2/1.3.2.02', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00022', kode: '1.3.2.03', nama: 'Mesin Industri', level: 'JENIS', parentId: 'kfb-00011', path: '1.3/1.3.2/1.3.2.03', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00023', kode: '1.3.2.04', nama: 'Kendaraan', level: 'JENIS', parentId: 'kfb-00011', path: '1.3/1.3.2/1.3.2.04', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00024', kode: '1.3.3.01', nama: 'Gedung Kantor', level: 'JENIS', parentId: 'kfb-00012', path: '1.3/1.3.3/1.3.3.01', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  /* Level 4: OBJEK */
+  { id: 'kfb-00030', kode: '1.3.2.02.01', nama: 'Komputer dan Laptop', level: 'OBJEK', parentId: 'kfb-00021', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00031', kode: '1.3.2.02.02', nama: 'Printer dan Scanner', level: 'OBJEK', parentId: 'kfb-00021', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.02', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00032', kode: '1.3.2.02.03', nama: 'Jaringan dan Server', level: 'OBJEK', parentId: 'kfb-00021', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.03', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00033', kode: '1.3.2.01.01', nama: 'Meja Kursi Kantor', level: 'OBJEK', parentId: 'kfb-00020', path: '1.3/1.3.2/1.3.2.01/1.3.2.01.01', isLeaf: false, satuan: 'Buah', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00034', kode: '1.3.3.01.01', nama: 'Gedung Pemerintahan', level: 'OBJEK', parentId: 'kfb-00024', path: '1.3/1.3.3/1.3.3.01/1.3.3.01.01', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  /* Level 5: RINCIAN OBJEK */
+  { id: 'kfb-00040', kode: '1.3.2.02.01.01', nama: 'Laptop', level: 'RINCIAN_OBJEK', parentId: 'kfb-00030', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01/1.3.2.02.01.01', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00041', kode: '1.3.2.02.01.02', nama: 'Desktop PC', level: 'RINCIAN_OBJEK', parentId: 'kfb-00030', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01/1.3.2.02.01.02', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00042', kode: '1.3.2.02.02.01', nama: 'Printer Laser', level: 'RINCIAN_OBJEK', parentId: 'kfb-00031', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.02/1.3.2.02.02.01', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  /* Level 6: SUB RINCIAN OBJEK */
+  { id: 'kfb-00050', kode: '1.3.2.02.01.01.01', nama: 'Laptop Spec Tinggi', level: 'SUB_RINCIAN_OBJEK', parentId: 'kfb-00040', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01/1.3.2.02.01.01/1.3.2.02.01.01.01', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00051', kode: '1.3.2.02.01.01.02', nama: 'Laptop Standar', level: 'SUB_RINCIAN_OBJEK', parentId: 'kfb-00040', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01/1.3.2.02.01.01/1.3.2.02.01.01.02', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  /* Level 7: SUB-SUB RINCIAN OBJEK */
+  { id: 'kfb-00060', kode: '1.3.2.02.01.01.01.01', nama: 'Laptop Gaming', level: 'SUB_SUB_RINCIAN_OBJEK', parentId: 'kfb-00050', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01/1.3.2.02.01.01/1.3.2.02.01.01.01/1.3.2.02.01.01.01.01', isLeaf: true, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
+  { id: 'kfb-00061', kode: '1.3.2.02.01.01.01.02', nama: 'Laptop Workstation', level: 'SUB_SUB_RINCIAN_OBJEK', parentId: 'kfb-00050', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01/1.3.2.02.01.01/1.3.2.02.01.01.01/1.3.2.02.01.01.01.02', isLeaf: true, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' }
+]
 
+/* ─────────────────────────── Aset contoh ─────────────────────────── */
 
-const templates: Record<KibCode, Template[]> = {
-  A: [
-    { nama: 'Tanah Kantor', golongan: '1.3.1.01.01', jenis: 'Tanah Bangunan Kantor Pemerintah', min: 400_000_000, max: 9_000_000_000, umur: 0, satuanLuas: 'm²' },
-    { nama: 'Tanah Eks Kantor', golongan: '1.3.1.01.02', jenis: 'Tanah Bangunan Kantor', min: 250_000_000, max: 4_500_000_000, umur: 0, satuanLuas: 'm²' },
-    { nama: 'Tanah Lapangan', golongan: '1.3.1.02.01', jenis: 'Tanah Lapangan Olahraga', min: 180_000_000, max: 2_200_000_000, umur: 0, satuanLuas: 'm²' },
-  ],
-  B: [
-    { nama: 'Laptop', golongan: '1.3.2.02.01', jenis: 'Komputer Jinjing', min: 9_500_000, max: 28_000_000, umur: 5 },
-    { nama: 'PC Desktop', golongan: '1.3.2.02.02', jenis: 'Komputer Desktop', min: 7_500_000, max: 18_000_000, umur: 5 },
-    { nama: 'Printer Laser', golongan: '1.3.2.02.03', jenis: 'Peralatan Cetak', min: 2_800_000, max: 12_500_000, umur: 4 },
-    { nama: 'AC Split', golongan: '1.3.2.03.01', jenis: 'Pendingin Ruangan', min: 4_200_000, max: 9_800_000, umur: 8 },
-    { nama: 'Meja Kerja', golongan: '1.3.2.04.01', jenis: 'Furniture Kantor', min: 1_500_000, max: 6_500_000, umur: 8 },
-    { nama: 'Kursi Rapat', golongan: '1.3.2.04.02', jenis: 'Furniture Kantor', min: 750_000, max: 2_800_000, umur: 6 },
-    { nama: 'Proyektor', golongan: '1.3.2.05.01', jenis: 'Alat Presentasi', min: 6_500_000, max: 22_000_000, umur: 5 },
-    { nama: 'Kendaraan Roda Empat', golongan: '1.3.2.06.01', jenis: 'Kendaraan Dinas', min: 185_000_000, max: 480_000_000, umur: 10 },
-    { nama: 'Sepeda Motor', golongan: '1.3.2.06.02', jenis: 'Kendaraan Dinas', min: 22_000_000, max: 42_000_000, umur: 7 },
-    { nama: 'Server Rack', golongan: '1.3.2.07.01', jenis: 'Peralatan Jaringan', min: 45_000_000, max: 180_000_000, umur: 6 },
-    { nama: 'CCTV', golongan: '1.3.2.07.02', jenis: 'Peralatan Keamanan', min: 3_500_000, max: 14_000_000, umur: 5 },
-    { nama: 'Genset', golongan: '1.3.2.08.01', jenis: 'Peralatan Listrik', min: 28_000_000, max: 120_000_000, umur: 10 },
-  ],
-  C: [
-    { nama: 'Gedung Kantor', golongan: '1.3.3.01.01', jenis: 'Gedung Kantor Pemerintah', min: 1_200_000_000, max: 18_000_000_000, umur: 40, satuanLuas: 'm²' },
-    { nama: 'Ruang Kelas', golongan: '1.3.3.02.01', jenis: 'Gedung Pendidikan', min: 380_000_000, max: 2_400_000_000, umur: 30, satuanLuas: 'm²' },
-    { nama: 'Gudang Arsip', golongan: '1.3.3.03.01', jenis: 'Gedung Gudang', min: 260_000_000, max: 1_800_000_000, umur: 30, satuanLuas: 'm²' },
-    { nama: 'Aula Serbaguna', golongan: '1.3.3.04.01', jenis: 'Gedung Pertemuan', min: 620_000_000, max: 4_200_000_000, umur: 30, satuanLuas: 'm²' },
-  ],
-  D: [
-    { nama: 'Jalan Lingkungan', golongan: '1.3.4.01.01', jenis: 'Jalan Kabupaten/Kota', min: 850_000_000, max: 12_000_000_000, umur: 15 },
-    { nama: 'Jembatan', golongan: '1.3.4.02.01', jenis: 'Jembatan', min: 1_400_000_000, max: 9_500_000_000, umur: 30 },
-    { nama: 'Saluran Irigasi', golongan: '1.3.4.03.01', jenis: 'Jaringan Irigasi', min: 320_000_000, max: 3_800_000_000, umur: 25 },
-    { nama: 'Jaringan Air Bersih', golongan: '1.3.4.04.01', jenis: 'Jaringan Air Minum', min: 540_000_000, max: 4_600_000_000, umur: 25 },
-    { nama: 'Lampu Penerangan Jalan', golongan: '1.3.4.05.01', jenis: 'Instalasi Penerangan', min: 120_000_000, max: 1_100_000_000, umur: 10 },
-  ],
-  E: [
-    { nama: 'Buku Perpustakaan', golongan: '1.3.5.01.01', jenis: 'Buku Umum', min: 45_000_000, max: 320_000_000, umur: 5 },
-    { nama: 'Alat Olahraga', golongan: '1.3.5.02.01', jenis: 'Peralatan Olahraga', min: 18_000_000, max: 145_000_000, umur: 6 },
-    { nama: 'Barang Kesenian', golongan: '1.3.5.03.01', jenis: 'Kesenian Daerah', min: 22_000_000, max: 180_000_000, umur: 10 },
-    { nama: 'Tanaman Hias', golongan: '1.3.5.04.01', jenis: 'Tanaman', min: 8_000_000, max: 65_000_000, umur: 5 },
-  ],
-  F: [
-    { nama: 'Pembangunan Gedung Kantor', golongan: '1.3.6.01.01', jenis: 'Konstruksi Dalam Pengerjaan', min: 2_400_000_000, max: 24_000_000_000, umur: 40 },
-    { nama: 'Rehabilitasi Jalan', golongan: '1.3.6.02.01', jenis: 'Konstruksi Dalam Pengerjaan', min: 1_100_000_000, max: 8_500_000_000, umur: 15 },
-  ],
-  G: [
-    { nama: 'Lisensi Perangkat Lunak', golongan: '1.5.3.01.01', jenis: 'Lisensi', min: 5_000_000, max: 85_000_000, umur: 5 },
-    { nama: 'Aplikasi Sistem Informasi', golongan: '1.5.3.01.02', jenis: 'Perangkat Lunak', min: 40_000_000, max: 450_000_000, umur: 5 },
-  ],
-}
+const ukuranData = bacaUkuranData()
+const JUMLAH_ASET = UKURAN_DATA[ukuranData].jumlah
+const masif = ukuranData === 'masif'
 
-/* ─────────────────────────── Generator aset ─────────────────────────── */
+/** Data masif memakai banyak ruangan agar satu KIR tetap berukuran wajar. */
+const ruangan = masif
+  ? Array.from({ length: 120 }, (_, i) => `Ruang ${Math.floor(i / 30) + 1}${String((i % 30) + 1).padStart(2, '0')}`)
+  : ['Ruang 101', 'Ruang 102', 'Ruang 201', 'Ruang 202', 'Gudang', 'Lobi', 'Ruang Server']
 
-const kibKeys = Object.keys(templates) as KibCode[]
-const kibWeights: Record<KibCode, number> = { A: 8, B: 46, C: 14, D: 12, E: 10, F: 4, G: 3 }
-const weightedKib = (): KibCode => {
-  const total = Object.values(kibWeights).reduce((a, b) => a + b, 0)
-  let r = rnd() * total
-  for (const k of kibKeys) {
-    r -= kibWeights[k]
-    if (r <= 0) return k
-  }
-  return 'B'
-}
+const buatAsetContoh = pembuatAset({
+  jumlah: JUMLAH_ASET,
+  skpd: skpdList,
+  lokasi: locations,
+  kodefikasi: kodefikasiBarang,
+  ruangan,
+  komptabilitas: (kib, nilai) => klasifikasiKomptabilitas(kib, nilai, komptabilitasConfig),
+})
 
-const kondisiPool = (): Asset['kondisi'] => {
-  const r = rnd()
-  return r < 0.7 ? 'BAIK' : r < 0.9 ? 'RUSAK_RINGAN' : 'RUSAK_BERAT'
-}
+export const assets: Asset[] = []
 
-const statusPool = (): Asset['status'] => {
-  const r = rnd()
-  if (r < 0.78) return 'AKTIF'
-  if (r < 0.85) return 'IDLE'
-  if (r < 0.89) return 'DIPINJAMKAN'
-  if (r < 0.93) return 'DISEWA'
-  if (r < 0.97) return 'DALAM_PEMELIHARAAN'
-  if (r < 0.985) return 'DIHAPUSKAN'
-  return 'DIMUSNAHKAN'
-}
-
-const caraPool = (): Asset['caraPerolehan'] => {
-  const r = rnd()
-  if (r < 0.68) return 'APBD'
-  if (r < 0.76) return 'APBN'
-  if (r < 0.84) return 'HIBAH'
-  if (r < 0.9) return 'APBD_PROVINSI'
-  if (r < 0.95) return 'KERJA_SAMA'
-  return 'PENGADAAN_MANDIRI'
-}
-
-const sumberDanaOf = (cara: Asset['caraPerolehan']): string => {
-  switch (cara) {
-    case 'APBD': return 'APBD Kabupaten Sejahtera'
-    case 'APBD_PROVINSI': return 'APBD Provinsi'
-    case 'APBN': return 'APBN / DAK Fisik'
-    case 'HIBAH': return 'Hibah Pemerintah Pusat'
-    case 'KERJA_SAMA': return 'Kerja Sama Pihak Ketiga'
-    default: return 'Pengadaan Mandiri BLUD'
+// Dibuat per potongan dengan jeda agar layar tetap bisa menampilkan kemajuan.
+const POTONGAN = 25_000
+while (assets.length < JUMLAH_ASET) {
+  const batas = Math.min(JUMLAH_ASET, assets.length + POTONGAN)
+  while (assets.length < batas) assets.push(buatAsetContoh(assets.length))
+  if (JUMLAH_ASET > POTONGAN) {
+    laporKemajuan((assets.length / JUMLAH_ASET) * 0.9)
+    await new Promise((resolve) => setTimeout(resolve))
   }
 }
 
-const skpdCodeOf = (skpd: Skpd) => skpd.singkatan.slice(0, 3)
-
-function buildAsset(index: number): Asset {
-  const kib = weightedKib()
-  const tpl = pick(templates[kib])
-  const skpd = pick(skpdList)
-  const skpdLocations = locations.filter((l) => l.skpdNama === skpd.nama)
-  const loc = skpdLocations.length ? pick(skpdLocations) : locations[0]
-
-  const ageYears = Math.min(11.5, Math.abs(rnd() - rnd()) * 12)
-  const acquired = new Date(yearsAgo(ageYears))
-  const nilaiPerolehan = money(tpl.min, tpl.max)
-  const umur = tpl.umur
-  const akumulasi = umur > 0 ? Math.round(nilaiPerolehan * Math.min(1, ageYears / umur)) : 0
-  const cara = caraPool()
-  const status = statusPool()
-  const kondisi = status === 'DIMUSNAHKAN' || status === 'DIHAPUSKAN' ? 'RUSAK_BERAT' : kondisiPool()
-  const seq = String(index + 1).padStart(4, '0')
-  const komponenNilai = pecahKomponen(nilaiPerolehan)
-  const tanggalDokumen = new Date(acquired.getTime() + 2 * 24 * 3600 * 1000).toISOString()
-
-  const docs: AssetDocument[] = [
-    {
-      id: `doc-${seq}-1`,
-      nama: `BAST-${seq}.pdf`,
-      jenis: 'BAST',
-      url: '#',
-      ukuran: int(120_000, 2_400_000),
-      diunggahPada: iso(acquired.getFullYear(), acquired.getMonth() + 1, Math.min(28, acquired.getDate() + 2)),
-    },
-  ]
-  if (kib === 'A' || kib === 'C') {
-    docs.push({
-      id: `doc-${seq}-2`,
-      nama: `Sertifikat-${seq}.pdf`,
-      jenis: 'SERTIFIKAT',
-      url: '#',
-      ukuran: int(300_000, 5_200_000),
-      diunggahPada: iso(acquired.getFullYear(), acquired.getMonth() + 1, Math.min(28, acquired.getDate() + 5)),
-    })
-  }
-
-  return {
-    id: `ast-${seq}`,
-    kodeRegister: `${KIB_REF[kib].kode}.${tpl.golongan}.${skpdCodeOf(skpd)}.${seq}`,
-    nibar: `NIBAR-${String(2021_0000 + index)}`,
-    nama: `${tpl.nama} ${skpd.singkatan} ${seq}`,
-    kib,
-    golongan: tpl.golongan,
-    jenis: tpl.jenis,
-    skpdId: skpd.id,
-    skpdNama: skpd.nama,
-    unitKerja: `${skpd.singkatan}, ${pick(['Sekretariat', 'Bidang Umum', 'Bidang Keuangan', 'Sub Bagian Aset', 'UPTD'])}`,
-    lokasiId: loc.id,
-    lokasiNama: loc.nama,
-    ruangan: pick(['Ruang 101', 'Ruang 102', 'Ruang 201', 'Ruang 202', 'Gudang', 'Lobi', 'Ruang Server']),
-    alamat: loc.alamat,
-    koordinat: kib === 'A' ? { lat: -6.9175 + rnd() * 0.05, lng: 107.6191 + rnd() * 0.05 } : undefined,
-    tanggalPerolehan: acquired.toISOString(),
-    tanggalPemakaian: acquired.toISOString(),
-    nilaiPerolehan,
-    akumulasiPenyusutan: akumulasi,
-    nilaiBuku: nilaiPerolehan - akumulasi,
-    umurEkonomis: umur,
-    masaManfaatSisa: Math.max(0, Math.round((umur - ageYears) * 10) / 10),
-    kondisi,
-    status,
-    caraPerolehan: cara,
-    sumberDana: sumberDanaOf(cara),
-    nomorDokumen: `SP2D/${acquired.getFullYear()}/${String(int(1, 999)).padStart(3, '0')}`,
-    tanggalDokumen,
-    komponenNilai,
-    komptabilitas: klasifikasiKomptabilitas(kib, nilaiPerolehan, komptabilitasConfig),
-    pengurusBarang: skpd.pengurusBarang,
-    penanggungJawab: pick(['Kepala Dinas', 'Sekretaris', 'Kasubbag Umum', 'Kepala UPTD']),
-    luas: tpl.satuanLuas ? int(60, 4800) : undefined,
-    satuanLuas: tpl.satuanLuas,
-    spesifikasi:
-      kib === 'B'
-        ? pick([
-            'Intel Core i5 · RAM 16 GB · SSD 512 GB · Windows 11 Pro',
-            'Kapasitas 1.5 PK · Daya 1.200 W · Refrigeran R32',
-            'Mesin 1.500 cc · Bensin · Tahun 2022 · Warna Putih',
-            'Cetak 40 ppm · Duplex · Network Ready',
-          ])
-        : undefined,
-    dokumen: docs,
-    createdAt: acquired.toISOString(),
-    updatedAt: hoursAgo(int(1, 24 * 40)),
-    createdBy: skpd.pengurusBarang,
-  }
-}
-
-export const assets: Asset[] = Array.from({ length: 148 }, (_, i) => buildAsset(i))
+const masihAda = (a: Asset) => a.status !== 'DIHAPUSKAN' && a.status !== 'DIMUSNAHKAN'
 
 // Sinkronkan agregat master SKPD
-for (const skpd of skpdList) {
-  const owned = assets.filter((a) => a.skpdId === skpd.id)
-  skpd.jumlahAset = owned.length
-  skpd.nilaiAset = owned.reduce((sum, a) => sum + a.nilaiPerolehan, 0)
+const skpdById = new Map(skpdList.map((s) => [s.id, s]))
+for (const aset of assets) {
+  const skpd = skpdById.get(aset.skpdId)!
+  skpd.jumlahAset += 1
+  skpd.nilaiAset += aset.nilaiPerolehan
+}
+
+/** Nilai perolehan per "nama sumber dana|tahun". Biaya pemeliharaan bukan realisasi perolehan. */
+export function realisasiSumberDana(): Map<string, number> {
+  const total = new Map<string, number>()
+  for (const a of assets) {
+    const kunci = `${a.sumberDana}|${a.tanggalPerolehan.slice(0, 4)}`
+    total.set(kunci, (total.get(kunci) ?? 0) + a.nilaiPerolehan - (a.nilaiPemeliharaan ?? 0))
+  }
+  return total
+}
+
+export const fundingSources: FundingSource[] = []
+
+// Pagu contoh dibuat di atas realisasi agar serapan terlihat wajar pada data sedikit maupun masif.
+const realisasiAwal = realisasiSumberDana()
+const tahunIni = new Date().getFullYear()
+const SUMBER_CONTOH: [CaraPerolehan, string, number][] = [
+  ['APBD', 'APBD Kabupaten Sejahtera', 0.82],
+  ['APBD_PROVINSI', 'APBD Provinsi', 0.74],
+  ['APBN', 'APBN / DAK Fisik', 0.77],
+  ['HIBAH', 'Hibah Pemerintah Pusat', 0],
+  ['KERJA_SAMA', 'Kerja Sama Pihak Ketiga', 0],
+  ['PENGADAAN_MANDIRI', 'Pengadaan Mandiri BLUD', 0.63],
+  ['LAINNYA', 'Lainnya', 0],
+]
+for (const tahun of [tahunIni, tahunIni - 1]) {
+  SUMBER_CONTOH.forEach(([jenis, nama, serapan], i) => {
+    const terpakai = realisasiAwal.get(`${nama}|${tahun}`) ?? 0
+    const pagu = serapan ? Math.max(100_000_000, Math.ceil(terpakai / serapan / 100_000_000) * 100_000_000) : 0
+    fundingSources.push({ id: `fd-${tahun}-${i + 1}`, kode: `1.0${i + 1}`, nama, tahun, jenis, pagu, realisasi: 0 })
+  })
+}
+
+/** Komponen biaya dan berkas baru dibuat saat satu aset dibuka, agar data masif tetap ringan. */
+export function lengkapiAset(aset: Asset): Asset {
+  aset.komponenNilai ??= pecahKomponen(aset.nilaiPerolehan - (aset.nilaiPemeliharaan ?? 0))
+  if (!aset.dokumen) {
+    const nama = aset.id.slice(4)
+    const berkas = (jenis: AssetDocument['jenis'], awalan: string, urut: number): AssetDocument => ({
+      id: `doc-${nama}-${urut}`,
+      nama: `${awalan}-${nama}.pdf`,
+      jenis,
+      url: '#',
+      ukuran: 180_000 + urut * 240_000,
+      diunggahPada: aset.tanggalDokumen ?? aset.tanggalPerolehan,
+    })
+    aset.dokumen = [berkas('BAST', 'BAST', 1), ...(aset.kib === 'A' || aset.kib === 'C' ? [berkas('SERTIFIKAT', 'Sertifikat', 2)] : [])]
+  }
+  return aset
 }
 
 /* ─────────────────────────── Mutasi aset ─────────────────────────── */
 
-const mutationLabels: Record<AssetMutation['jenis'], string> = {
-  PEROLEHAN: 'Perolehan aset dari pengadaan',
-  MUTASI_INTERNAL: 'Mutasi antar ruangan',
-  PINDAH_SKPD: 'Pemindahtanganan antar SKPD',
-  REVALUASI: 'Revaluasi nilai aset',
-  REKLASIFIKASI: 'Reklasifikasi barang',
-  PENYUSUTAN: 'Penyusutan periode berjalan',
-  PEMELIHARAAN: 'Pemeliharaan dan perbaikan',
-  PEMANFAATAN: 'Pemanfaatan oleh pihak ketiga',
-  PENGHAPUSAN: 'Penghapusan aset dari daftar BMD',
+const plusHari = (tanggal: string, hari: number): string =>
+  new Date(Math.min(Date.now(), new Date(tanggal).getTime() + hari * 86_400_000)).toISOString()
+
+export const mutasiPerolehan = (asset: Asset): AssetMutation => ({
+  id: `mut-${asset.id}-1`,
+  assetId: asset.id,
+  tanggal: asset.tanggalPerolehan,
+  jenis: 'PEROLEHAN',
+  keterangan: `Perolehan barang, ${asset.sumberDana}`,
+  nilai: asset.nilaiPerolehan,
+  oleh: asset.pengurusBarang ?? 'Pengurus Barang',
+})
+
+// Data masif hanya menyimpan riwayat sebagian aset; sisanya disusun saat dibuka.
+const langkahRiwayat = masif ? 50 : 1
+export const mutations: AssetMutation[] = []
+for (let i = 0; i < assets.length; i += langkahRiwayat) {
+  const asset = assets[i]
+  const oleh = asset.pengurusBarang ?? 'Pengurus Barang'
+  mutations.push(mutasiPerolehan(asset))
+  if (asset.ruangan && i % 7 === 0) {
+    mutations.push({
+      id: `mut-${asset.id}-2`, assetId: asset.id, tanggal: plusHari(asset.tanggalPerolehan, 200),
+      jenis: 'MUTASI_INTERNAL', keterangan: 'Pemindahan antar ruangan', dari: 'Gudang', ke: asset.ruangan, oleh,
+    })
+  }
+  if (asset.status === 'DISEWA' || asset.status === 'DIPINJAMKAN') {
+    mutations.push({
+      id: `mut-${asset.id}-3`, assetId: asset.id, tanggal: plusHari(asset.tanggalPerolehan, 300),
+      jenis: 'PEMANFAATAN', keterangan: asset.status === 'DISEWA' ? 'Disewakan kepada pihak lain' : 'Dipinjampakaikan', oleh,
+    })
+  }
+}
+for (const asset of assets) {
+  if (masihAda(asset)) continue
+  mutations.push({
+    id: `mut-${asset.id}-9`, assetId: asset.id, tanggal: plusHari(asset.tanggalPerolehan, 900),
+    jenis: 'PENGHAPUSAN',
+    keterangan: asset.status === 'DIMUSNAHKAN' ? 'Barang dimusnahkan' : 'Dihapus dari daftar barang',
+    nilai: asset.nilaiBuku, oleh: asset.pengurusBarang ?? 'Pengurus Barang',
+  })
 }
 
-export const mutations: AssetMutation[] = assets.flatMap((asset) => {
-  const count = int(2, 4)
-  return Array.from({ length: count }, (_, j) => {
-    const jenis = pick((Object.keys(mutationLabels) as AssetMutation['jenis'][]).filter((k) => k !== 'REKLASIFIKASI'))
-    const date = new Date(new Date(asset.tanggalPerolehan).getTime() + j * int(60, 400) * 24 * 3600 * 1000)
-    return {
-      id: `mut-${asset.id}-${j + 1}`,
-      assetId: asset.id,
-      tanggal: date.toISOString(),
-      jenis,
-      keterangan: mutationLabels[jenis],
-      nilai: jenis === 'REVALUASI' ? Math.round(asset.nilaiPerolehan * 1.1) : undefined,
-      dari: jenis === 'MUTASI_INTERNAL' ? 'Ruang 101' : undefined,
-      ke: jenis === 'MUTASI_INTERNAL' ? 'Ruang 202' : undefined,
-      oleh: asset.pengurusBarang ?? 'Pengurus Barang',
-    }
-  })
-})
+/** Contoh aset tiap SKPD untuk dokumen perencanaan dan transaksi. */
+const contohPerSkpd = new Map<string, Asset[]>(skpdList.map((s) => [s.id, []]))
+for (const aset of assets) {
+  const daftar = contohPerSkpd.get(aset.skpdId)!
+  if (daftar.length < 300) daftar.push(aset)
+}
+const contohAset = [...contohPerSkpd.values()].flat()
+const ambilAset = (cocok: (a: Asset) => boolean, urut: number): Asset => {
+  const calon = contohAset.filter(cocok)
+  return calon.length ? calon[(urut * 37) % calon.length] : contohAset[urut % contohAset.length]
+}
 
 /* ─────────────────────────── Perencanaan RKBMD ─────────────────────────── */
 
 export const rkbmds: RkbmdItem[] = Array.from({ length: 26 }, (_, i) => {
-  const tpl = pick(templates[pick(kibKeys)])
   const skpd = pick(skpdList)
   const status = pick<RkbmdItem['status']>([
     'DRAFT', 'DIAJUKAN', 'DIAJUKAN', 'DIVERIFIKASI', 'DISETUJUI', 'DISETUJUI', 'SELESAI', 'DITOLAK',
   ])
   const jumlah = int(1, 40)
   const diajukanPada = hoursAgo(int(24, 24 * 60))
-  const catatan = status === 'DITOLAK' ? 'Anggaran tidak tersedia pada pagu indikatif.' : undefined
+  const catatan = status === 'DITOLAK' ? 'Belum sesuai standar kebutuhan barang.' : undefined
+
+  const urutan = ['PENGADAAN', 'PEMELIHARAAN', 'PEMANFAATAN', 'PEMINDAHTANGANAN', 'PENGHAPUSAN'] as const
+  const diminta = urutan[i % urutan.length]
+  const milik = contohPerSkpd.get(skpd.id)!.filter(
+    (a) => a.kib !== 'A' && a.status === 'AKTIF' && (diminta !== 'PEMELIHARAAN' || !halanganPemeliharaan(a)),
+  )
+  const aset = diminta === 'PENGADAAN' ? undefined : milik[i % Math.max(1, milik.length)]
+  const jenis: RkbmdItem['jenis'] = aset ? diminta : 'PENGADAAN'
+  const alat = kodefikasiBarang.filter((k) => k.kode.startsWith('1.3.2.'))
+  const kode = alat[i % alat.length]
+
+  const identitas = { nibar: aset?.nibar, spesifikasi: aset?.spesifikasi }
+  const alasan = 'Tidak lagi digunakan untuk tugas dan fungsi SKPD.'
+  const lokasi = aset?.alamat ?? aset?.lokasiNama
+  const khusus: Record<RkbmdItem['jenis'], Partial<RkbmdItem>> = {
+    PENGADAAN: {
+      program: 'Penyediaan sarana dan prasarana kerja',
+      kebutuhanMaksimum: jumlah + 5,
+      jumlahOptimalisasi: 2,
+      kebutuhanRiil: jumlah,
+    },
+    PEMELIHARAAN: {
+      program: 'Pemeliharaan barang milik daerah',
+      statusBarang: 'Digunakan sendiri',
+      kondisi: aset?.kondisi,
+      namaPemeliharaan: 'Pemeliharaan berkala',
+    },
+    PEMANFAATAN: { ...identitas, lokasi, peruntukan: 'Kantin pegawai', bentuk: 'Sewa', jangkaWaktu: '3 tahun' },
+    PEMINDAHTANGANAN: { ...identitas, lokasi, nilaiPerolehan: aset?.nilaiPerolehan, bentuk: 'Penjualan', alasan },
+    PENGHAPUSAN: { ...identitas, nilaiPerolehan: aset?.nilaiPerolehan, alasan },
+  }
+
   return {
     id: `rkbm-${String(i + 1).padStart(3, '0')}`,
     nomor: `RKBMD/${skpd.singkatan}/${String(i + 1).padStart(3, '0')}/2026`,
     tahunAnggaran: 2026,
     skpdNama: skpd.nama,
-    namaBarang: tpl.nama,
-    kib: pick(kibKeys),
-    jenis: pick(['BARU', 'PENGGANTIAN', 'PEMELIHARAAN', 'PEMANFAATAN']),
-    jumlah,
-    satuan: pick(['Unit', 'Buah', 'Set', 'Paket', 'm²']),
-    estimasiBiaya: tpl.min * jumlah,
-    sumberDana: pick(['APBD', 'DAK Fisik', 'APBN', 'BLUD']),
-    prioritas: pick(['TINGGI', 'SEDANG', 'RENDAH']),
+    jenis,
+    kodeBarang: aset ? (aset.kodeRekening ?? aset.golongan) : kode.kode,
+    namaBarang: aset ? (aset.namaRekening ?? aset.jenis) : kode.nama,
+    kib: aset?.kib ?? kibDariKode(kode.kode) ?? 'B',
+    jumlah: aset ? 1 : jumlah,
+    satuan: 'Unit',
+    asetId: aset?.id,
+    asetKodeRegister: aset?.kodeRegister,
+    asetNama: aset?.nama,
+    ...khusus[jenis],
     status,
     diajukanOleh: skpd.pengurusBarang,
     diajukanPada,
@@ -537,7 +560,8 @@ export const procurements: Procurement[] = Array.from({ length: 18 }, (_, i) => 
 /* ─────────────────────────── Pemanfaatan ─────────────────────────── */
 
 export const utilizations: Utilization[] = Array.from({ length: 12 }, (_, i) => {
-  const skpd = pick(skpdList)
+  const objek = ambilAset((a) => (a.kib === 'C' || a.kib === 'A') && a.status === 'AKTIF', i)
+  const skpd = skpdById.get(objek.skpdId)!
   const mulai = new Date(yearsAgo(int(0, 3)))
   const selesai = new Date(mulai.getTime() + int(365, 1825) * 24 * 3600 * 1000)
   const workflowStatus = pick<WorkflowStatus>([
@@ -559,10 +583,7 @@ export const utilizations: Utilization[] = Array.from({ length: 12 }, (_, i) => 
     nomor: `PMP/${String(i + 1).padStart(3, '0')}/${mulai.getFullYear()}`,
     skpdNama: skpd.nama,
     bentuk: pick(['SEWA', 'PINJAM_PAKAI', 'KSP', 'BOT', 'KSPI', 'KERJA_SAMA_PEMANFAATAN']),
-    objek: pick([
-      'Gedung Serbaguna', 'Lahan Parkir Kantor', 'Aula Pertemuan', 'Kantin Kantor',
-      'Menara Telekomunikasi', 'Gudang Logistik', 'Ruang Usaha Lobi',
-    ]),
+    objek: objek.nama,
     mitra: pick(['PT Telkom Indonesia', 'Bank Daerah', 'Koperasi Karyawan', 'PT Retail Sejahtera', 'Yayasan Pendidikan']),
     nilai,
     periodeMulai: mulai.toISOString(),
@@ -580,8 +601,10 @@ export const utilizations: Utilization[] = Array.from({ length: 12 }, (_, i) => 
 /* ─────────────────────────── Pemeliharaan ─────────────────────────── */
 
 export const maintenances: Maintenance[] = Array.from({ length: 20 }, (_, i) => {
-  const asset = pick(assets)
-  const mulai = new Date(yearsAgo(int(0, 1)))
+  const asset = i < 6
+    ? ambilAset((a) => a.status === 'DALAM_PEMELIHARAAN', i)
+    : ambilAset((a) => (a.kib === 'B' || a.kib === 'C' || a.kib === 'D') && a.status === 'AKTIF', i)
+  const mulai = new Date(Math.max(new Date(asset.tanggalPerolehan).getTime(), Date.now() - int(10, 360) * 86_400_000))
   const workflowStatus = pick<WorkflowStatus>([
     'DRAFT', 'DIAJUKAN', 'DIAJUKAN', 'DIVERIFIKASI', 'DISETUJUI', 'DISETUJUI', 'SELESAI', 'DITOLAK',
   ])
@@ -598,6 +621,7 @@ export const maintenances: Maintenance[] = Array.from({ length: 20 }, (_, i) => 
   return {
     id: `mnt-${String(i + 1).padStart(3, '0')}`,
     nomor: `PMLH/${String(i + 1).padStart(3, '0')}/2026`,
+    asetId: asset.id,
     asetNama: asset.nama,
     kodeRegister: asset.kodeRegister,
     skpdNama: asset.skpdNama,
@@ -605,7 +629,7 @@ export const maintenances: Maintenance[] = Array.from({ length: 20 }, (_, i) => 
     pelaksana: pick(['Teknisi Internal', 'CV Servis Mandiri', 'PT Rekayasa Teknik', 'Penyedia Terkontrak']),
     biaya: money(1_500_000, 220_000_000),
     tanggalMulai: mulai.toISOString(),
-    tanggalSelesai: status === 'SELESAI' ? new Date(mulai.getTime() + int(3, 30) * 86_400_000).toISOString() : undefined,
+    tanggalSelesai: status === 'SELESAI' ? new Date(Math.min(Date.now(), mulai.getTime() + int(3, 30) * 86_400_000)).toISOString() : undefined,
     kondisiSetelah: status === 'SELESAI' ? 'BAIK' : undefined,
     status,
     workflowStatus,
@@ -622,20 +646,55 @@ export const maintenances: Maintenance[] = Array.from({ length: 20 }, (_, i) => 
   }
 })
 
+for (const kerja of maintenances) {
+  const aset = contohAset.find((a) => a.id === kerja.asetId)
+  const tanggal = kerja.tanggalSelesai
+  if (kerja.status !== 'SELESAI' || !tanggal || !aset) continue
+  if (aset.status === 'DIHAPUSKAN' || aset.status === 'DIMUSNAHKAN' || tanggal < aset.tanggalPerolehan) continue
+  const { tambahTahun } = hitungTambahanUmur(aset, kerja.biaya, komptabilitasConfig.pemeliharaanMatriks)
+  aset.penyesuaian = [...(aset.penyesuaian ?? []), { tanggal, nilai: kerja.biaya, tambahTahun, keterangan: `Pemeliharaan ${kerja.nomor}` }]
+  aset.nilaiPerolehan += kerja.biaya
+  aset.nilaiPemeliharaan = (aset.nilaiPemeliharaan ?? 0) + kerja.biaya
+  aset.masaManfaatPemeliharaan = (aset.masaManfaatPemeliharaan ?? 0) + tambahTahun
+  aset.umurEkonomis += tambahTahun
+  segarkanPenyusutan(aset)
+  kerja.nilaiTambahan = kerja.biaya
+  kerja.umurTambahan = tambahTahun
+  skpdById.get(aset.skpdId)!.nilaiAset += kerja.biaya
+  mutations.push({
+    id: `mut-${kerja.id}`,
+    assetId: aset.id,
+    tanggal,
+    jenis: 'PEMELIHARAAN',
+    keterangan: `${kerja.nomor}: nilai bertambah sebesar biaya, masa manfaat +${tambahTahun} tahun`,
+    nilai: kerja.biaya,
+    oleh: aset.pengurusBarang ?? 'Pengurus Barang',
+  })
+}
+
 /* ─────────────────────────── Penghapusan ─────────────────────────── */
 
 export const disposals: Disposal[] = Array.from({ length: 15 }, (_, i) => {
-  const asset = pick(assets.filter((a) => a.kib !== 'A'))
-  const status = pick<WorkflowStatus>(['DRAFT', 'DIAJUKAN', 'DIAJUKAN', 'DIVERIFIKASI', 'DISETUJUI', 'SELESAI', 'DITOLAK'])
+  const status = (['DRAFT', 'DIAJUKAN', 'DIAJUKAN', 'DIVERIFIKASI', 'DISETUJUI', 'SELESAI', 'DITOLAK'] as const)[i % 7]
+  const asset = status === 'SELESAI'
+    ? ambilAset((a) => !masihAda(a), i)
+    : ambilAset((a) => a.kib === 'B' && a.kondisi === 'RUSAK_BERAT' && masihAda(a), i)
+  const cara = asset.status === 'DIMUSNAHKAN'
+    ? 'PEMUSNAHAN'
+    : pick<Disposal['cara']>(status === 'SELESAI' ? ['PENJUALAN', 'HIBAH', 'SEBAB_LAIN'] : ['PENJUALAN', 'TUKAR_MENUKAR', 'HIBAH', 'PEMUSNAHAN', 'SEBAB_LAIN'])
   const tanggalUsulan = hoursAgo(int(48, 24 * 200))
   const catatan = status === 'DITOLAK' ? 'Aset masih dapat dimanfaatkan oleh unit lain.' : undefined
   return {
     id: `dsp-${String(i + 1).padStart(3, '0')}`,
     nomor: `HPS/${String(i + 1).padStart(3, '0')}/2026`,
+    asetId: asset.id,
     asetNama: asset.nama,
     kodeRegister: asset.kodeRegister,
     skpdNama: asset.skpdNama,
-    cara: pick(['PENJUALAN', 'TUKAR_MENUKAR', 'HIBAH', 'PEMUSNAHAN', 'SEBAB_LAIN']),
+    cara,
+    beritaAcara: cara === 'PEMUSNAHAN' && status === 'SELESAI'
+      ? { nomor: `BA/${i + 1}/${new Date().getFullYear()}`, tanggal: tanggalUsulan.slice(0, 10), nama: 'berita-acara.pdf', url: 'data:application/pdf;base64,JVBERi0xLjQK', ukuran: 9, diunggahPada: tanggalUsulan, diunggahOleh: asset.pengurusBarang ?? 'Pengurus Barang' }
+      : undefined,
     alasan: pick([
       'Rusak berat dan tidak ekonomis untuk diperbaiki',
       'Usang dan tidak sesuai kebutuhan operasional',
@@ -657,40 +716,6 @@ export const disposals: Disposal[] = Array.from({ length: 15 }, (_, i) => {
       asset.pengurusBarang ?? asset.penanggungJawab ?? 'Pengurus Barang',
       catatan,
     ),
-  }
-})
-
-/* ─────────────────────────── Penatausahaan ─────────────────────────── */
-
-export const roomInventories: RoomInventory[] = Array.from({ length: 14 }, (_, i) => {
-  const skpd = pick(skpdList)
-  return {
-    id: `kir-${String(i + 1).padStart(3, '0')}`,
-    skpdNama: skpd.nama,
-    ruangan: `${pick(['Ruang Rapat', 'Ruang Kerja', 'Ruang Pelayanan', 'Gudang'])} ${int(101, 305)}`,
-    penanggungJawab: skpd.pengurusBarang,
-    jumlahItem: int(8, 85),
-    nilai: money(25_000_000, 1_600_000_000),
-    terakhirOpname: hoursAgo(int(24 * 5, 24 * 300)),
-    status: pick(['LENGKAP', 'LENGKAP', 'BELUM_LENGKAP', 'SELISIH']),
-  }
-})
-
-export const opnameSessions: OpnameSession[] = Array.from({ length: 6 }, (_, i) => {
-  const skpd = skpdList[i]
-  const total = int(40, 120)
-  const sudah = int(20, total)
-  return {
-    id: `opn-${String(i + 1).padStart(3, '0')}`,
-    periode: 'Semester II 2026',
-    skpdNama: skpd.nama,
-    totalAset: total,
-    sudahDicek: sudah,
-    ditemukan: Math.max(0, sudah - int(0, 4)),
-    tidakDitemukan: int(0, 4),
-    selisihNilai: money(-25_000_000, 18_000_000),
-    status: sudah === total ? 'SELESAI' : 'BERJALAN',
-    deadline: new Date(Date.now() + int(3, 40) * 86_400_000).toISOString(),
   }
 })
 
@@ -724,168 +749,65 @@ export const userPasswords: Record<string, string> = {
 
 /* ─────────────────────────── Sumber dana ─────────────────────────── */
 
-export const fundingSources: FundingSource[] = [
-  { id: 'fd-01', kode: '1.01', nama: 'APBD Kabupaten Sejahtera', tahun: 2026, pagu: 48_500_000_000, realisasi: 31_200_000_000 },
-  { id: 'fd-02', kode: '1.02', nama: 'DAK Fisik', tahun: 2026, pagu: 22_800_000_000, realisasi: 17_450_000_000 },
-  { id: 'fd-03', kode: '1.03', nama: 'APBN / Dekonsentrasi', tahun: 2026, pagu: 9_600_000_000, realisasi: 4_100_000_000 },
-  { id: 'fd-04', kode: '1.04', nama: 'Hibah Pemerintah Pusat', tahun: 2026, pagu: 3_250_000_000, realisasi: 2_900_000_000 },
-  { id: 'fd-05', kode: '1.05', nama: 'BLUD RSUD', tahun: 2026, pagu: 15_700_000_000, realisasi: 9_850_000_000 },
-  { id: 'fd-06', kode: '1.06', nama: 'Kerja Sama Pihak Ketiga', tahun: 2026, pagu: 1_800_000_000, realisasi: 640_000_000 },
-]
-
-export const kodefikasiBarang: KodefikasiBarang[] = [
-  { id: 'kfb-00083', kode: '1.5.4', nama: 'Aset Lain-lain', level: 'KELOMPOK', parentId: 'kfb-00080', path: '1.5/1.5.4', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00084', kode: '1.5.4.01', nama: 'Aset Lain-lain', level: 'JENIS', parentId: 'kfb-00083', path: '1.5/1.5.4/1.5.4.01', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00091', kode: '1.3.4.01', nama: 'Jalan dan Jembatan', level: 'JENIS', parentId: 'kfb-00013', path: '1.3/1.3.4/1.3.4.01', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00092', kode: '1.3.4.02', nama: 'Bangunan Air', level: 'JENIS', parentId: 'kfb-00013', path: '1.3/1.3.4/1.3.4.02', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00093', kode: '1.3.4.03', nama: 'Instalasi', level: 'JENIS', parentId: 'kfb-00013', path: '1.3/1.3.4/1.3.4.03', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00094', kode: '1.3.4.04', nama: 'Jaringan', level: 'JENIS', parentId: 'kfb-00013', path: '1.3/1.3.4/1.3.4.04', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00015', kode: '1.3.6', nama: 'Konstruksi Dalam Pengerjaan', level: 'KELOMPOK', parentId: 'kfb-00001', path: '1.3/1.3.6', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00095', kode: '1.3.6.01', nama: 'Konstruksi Dalam Pengerjaan', level: 'JENIS', parentId: 'kfb-00015', path: '1.3/1.3.6/1.3.6.01', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00070', kode: '1.3.5', nama: 'Aset Tetap Lainnya', level: 'KELOMPOK', parentId: 'kfb-00001', path: '1.3/1.3.5', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00071', kode: '1.3.5.01', nama: 'Bahan Perpustakaan', level: 'JENIS', parentId: 'kfb-00070', path: '1.3/1.3.5/1.3.5.01', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00072', kode: '1.3.5.02', nama: 'Barang Bercorak Kesenian dan Olahraga', level: 'JENIS', parentId: 'kfb-00070', path: '1.3/1.3.5/1.3.5.02', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00080', kode: '1.5', nama: 'Aset Lainnya', level: 'AKUN', parentId: null, path: '1.5', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00081', kode: '1.5.3', nama: 'Aset Tak Berwujud', level: 'KELOMPOK', parentId: 'kfb-00080', path: '1.5/1.5.3', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00082', kode: '1.5.3.01', nama: 'Lisensi dan Perangkat Lunak', level: 'JENIS', parentId: 'kfb-00081', path: '1.5/1.5.3/1.5.3.01', isLeaf: true, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  /* Level 1: AKUN */
-  { id: 'kfb-00001', kode: '1.3', nama: 'Aset Tetap', level: 'AKUN', parentId: null, path: '1.3', isLeaf: false, uraian: 'Barang milik daerah untuk keperluan lebih dari satu tahun.', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00002', kode: '1.4', nama: 'Aset Tetap Lainnya', level: 'AKUN', parentId: null, path: '1.4', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  /* Level 2: KELOMPOK */
-  { id: 'kfb-00010', kode: '1.3.1', nama: 'Tanah', level: 'KELOMPOK', parentId: 'kfb-00001', path: '1.3/1.3.1', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00011', kode: '1.3.2', nama: 'Peralatan dan Mesin', level: 'KELOMPOK', parentId: 'kfb-00001', path: '1.3/1.3.2', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00012', kode: '1.3.3', nama: 'Gedung dan Bangunan', level: 'KELOMPOK', parentId: 'kfb-00001', path: '1.3/1.3.3', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00013', kode: '1.3.4', nama: 'Jalan, Jaringan, dan Irigasi', level: 'KELOMPOK', parentId: 'kfb-00001', path: '1.3/1.3.4', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00014', kode: '1.4.1', nama: 'Aset Tetap Lainnya', level: 'KELOMPOK', parentId: 'kfb-00002', path: '1.4/1.4.1', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  /* Level 3: JENIS */
-  { id: 'kfb-00020', kode: '1.3.2.01', nama: 'Peralatan Kantor', level: 'JENIS', parentId: 'kfb-00011', path: '1.3/1.3.2/1.3.2.01', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00021', kode: '1.3.2.02', nama: 'Peralatan Komputer', level: 'JENIS', parentId: 'kfb-00011', path: '1.3/1.3.2/1.3.2.02', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00022', kode: '1.3.2.03', nama: 'Mesin Industri', level: 'JENIS', parentId: 'kfb-00011', path: '1.3/1.3.2/1.3.2.03', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00023', kode: '1.3.2.04', nama: 'Kendaraan', level: 'JENIS', parentId: 'kfb-00011', path: '1.3/1.3.2/1.3.2.04', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00024', kode: '1.3.3.01', nama: 'Gedung Kantor', level: 'JENIS', parentId: 'kfb-00012', path: '1.3/1.3.3/1.3.3.01', isLeaf: false, aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  /* Level 4: OBJEK */
-  { id: 'kfb-00030', kode: '1.3.2.02.01', nama: 'Komputer dan Laptop', level: 'OBJEK', parentId: 'kfb-00021', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00031', kode: '1.3.2.02.02', nama: 'Printer dan Scanner', level: 'OBJEK', parentId: 'kfb-00021', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.02', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00032', kode: '1.3.2.02.03', nama: 'Jaringan dan Server', level: 'OBJEK', parentId: 'kfb-00021', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.03', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00033', kode: '1.3.2.01.01', nama: 'Meja Kursi Kantor', level: 'OBJEK', parentId: 'kfb-00020', path: '1.3/1.3.2/1.3.2.01/1.3.2.01.01', isLeaf: false, satuan: 'Buah', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00034', kode: '1.3.3.01.01', nama: 'Gedung Pemerintahan', level: 'OBJEK', parentId: 'kfb-00024', path: '1.3/1.3.3/1.3.3.01/1.3.3.01.01', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  /* Level 5: RINCIAN OBJEK */
-  { id: 'kfb-00040', kode: '1.3.2.02.01.01', nama: 'Laptop', level: 'RINCIAN_OBJEK', parentId: 'kfb-00030', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01/1.3.2.02.01.01', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00041', kode: '1.3.2.02.01.02', nama: 'Desktop PC', level: 'RINCIAN_OBJEK', parentId: 'kfb-00030', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01/1.3.2.02.01.02', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00042', kode: '1.3.2.02.02.01', nama: 'Printer Laser', level: 'RINCIAN_OBJEK', parentId: 'kfb-00031', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.02/1.3.2.02.02.01', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  /* Level 6: SUB RINCIAN OBJEK */
-  { id: 'kfb-00050', kode: '1.3.2.02.01.01.01', nama: 'Laptop Spec Tinggi', level: 'SUB_RINCIAN_OBJEK', parentId: 'kfb-00040', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01/1.3.2.02.01.01/1.3.2.02.01.01.01', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00051', kode: '1.3.2.02.01.01.02', nama: 'Laptop Standar', level: 'SUB_RINCIAN_OBJEK', parentId: 'kfb-00040', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01/1.3.2.02.01.01/1.3.2.02.01.01.02', isLeaf: false, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  /* Level 7: SUB-SUB RINCIAN OBJEK */
-  { id: 'kfb-00060', kode: '1.3.2.02.01.01.01.01', nama: 'Laptop Gaming', level: 'SUB_SUB_RINCIAN_OBJEK', parentId: 'kfb-00050', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01/1.3.2.02.01.01/1.3.2.02.01.01.01/1.3.2.02.01.01.01.01', isLeaf: true, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' },
-  { id: 'kfb-00061', kode: '1.3.2.02.01.01.01.02', nama: 'Laptop Workstation', level: 'SUB_SUB_RINCIAN_OBJEK', parentId: 'kfb-00050', path: '1.3/1.3.2/1.3.2.02/1.3.2.02.01/1.3.2.02.01.01/1.3.2.02.01.01.01/1.3.2.02.01.01.01.02', isLeaf: true, satuan: 'Unit', aktif: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: 'Sistem' }
-]
-
-/* Kode rekening aset contoh, dipetakan dari golongan template ke master kodefikasi. */
-const REKENING_PER_GOLONGAN: Record<string, string> = {
-  '1.3.1.01.01': 'kfb-00010',
-  '1.3.1.01.02': 'kfb-00010',
-  '1.3.1.02.01': 'kfb-00010',
-  '1.3.2.02.01': 'kfb-00040',
-  '1.3.2.02.02': 'kfb-00041',
-  '1.3.2.02.03': 'kfb-00042',
-  '1.3.2.03.01': 'kfb-00020',
-  '1.3.2.05.01': 'kfb-00020',
-  '1.3.2.07.02': 'kfb-00020',
-  '1.3.2.04.01': 'kfb-00033',
-  '1.3.2.04.02': 'kfb-00033',
-  '1.3.2.06.01': 'kfb-00023',
-  '1.3.2.06.02': 'kfb-00023',
-  '1.3.2.07.01': 'kfb-00032',
-  '1.3.2.08.01': 'kfb-00022',
-  '1.3.3.01.01': 'kfb-00034',
-  '1.3.3.02.01': 'kfb-00012',
-  '1.3.3.03.01': 'kfb-00012',
-  '1.3.3.04.01': 'kfb-00012',
-  '1.3.4.01.01': 'kfb-00091',
-  '1.3.4.02.01': 'kfb-00091',
-  '1.3.4.03.01': 'kfb-00092',
-  '1.3.4.05.01': 'kfb-00093',
-  '1.3.4.04.01': 'kfb-00094',
-  '1.3.5.01.01': 'kfb-00071',
-  '1.3.5.02.01': 'kfb-00072',
-  '1.3.5.03.01': 'kfb-00072',
-  '1.3.5.04.01': 'kfb-00070',
-  '1.3.6.01.01': 'kfb-00095',
-  '1.3.6.02.01': 'kfb-00095',
-  '1.5.3.01.01': 'kfb-00082',
-  '1.5.3.01.02': 'kfb-00082',
-}
-for (const asset of assets) {
-  const rekening = kodefikasiBarang.find((k) => k.id === REKENING_PER_GOLONGAN[asset.golongan])
-  if (!rekening) continue
-  asset.kodefikasiId = rekening.id
-  asset.kodeRekening = rekening.kode
-  asset.namaRekening = rekening.nama
-}
 
 /* ─────────────────────────── Dashboard ─────────────────────── */
 
+laporKemajuan(1)
+
 export function buildSummary(): DashboardSummary {
-  const totalNilaiPerolehan = assets.reduce((s, a) => s + a.nilaiPerolehan, 0)
-  const totalNilaiBuku = assets.reduce((s, a) => s + a.nilaiBuku, 0)
-  const totalPenyusutan = assets.reduce((s, a) => s + a.akumulasiPenyusutan, 0)
   const year = new Date().getFullYear()
+  const posList: PosAset[] = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'LAIN', 'SEJARAH']
+  const pos = new Map(posList.map((k) => [k, { jumlah: 0, nilai: 0 }]))
+  const skpd = new Map(skpdList.map((s) => [s.id, { nama: s.singkatan, jumlah: 0, nilai: 0 }]))
+  const tren = new Map(Array.from({ length: 5 }, (_, i) => [String(year - 4 + i), { jumlah: 0, nilai: 0 }]))
+  const total = { jumlah: 0, nilai: 0, buku: 0, susut: 0, rusak: 0, idle: 0, baru: 0 }
 
-  const posList: PosAset[] = [...kibKeys, 'LAIN', 'SEJARAH']
-  const perKib = posList.map((kib) => {
-    const owned = assets.filter((a) => posAset(a) === kib)
-    return {
-      kib,
-      label: kib === 'LAIN' || kib === 'SEJARAH' ? POS_NON_KIB_LABEL[kib] : KIB_REF[kib].nama,
-      jumlah: owned.length,
-      nilai: owned.reduce((s, a) => s + a.nilaiPerolehan, 0),
+  for (const a of assets) {
+    // Barang yang sudah dihapus tidak lagi masuk daftar barang, sama dengan laporan.
+    if (!masihAda(a)) continue
+    const nilai = a.nilaiPerolehan
+    total.jumlah += 1
+    total.nilai += nilai
+    total.buku += a.nilaiBuku
+    total.susut += a.akumulasiPenyusutan
+    if (a.kondisi === 'RUSAK_BERAT') total.rusak += 1
+    if (a.status === 'IDLE') total.idle += 1
+    const p = pos.get(posAset(a))!
+    p.jumlah += 1
+    p.nilai += nilai
+    const s = skpd.get(a.skpdId)
+    if (s) {
+      s.jumlah += 1
+      s.nilai += nilai
     }
-  }).filter((item) => kibKeys.includes(item.kib as KibCode) || item.jumlah > 0)
-
-  const perSkpd = skpdList
-    .map((s) => ({ nama: s.singkatan, jumlah: s.jumlahAset, nilai: s.nilaiAset }))
-    .sort((a, b) => b.nilai - a.nilai)
-    .slice(0, 7)
-
-  const rkbmDisetujui = rkbmds.filter((r) => r.status === 'DISETUJUI' || r.status === 'SELESAI').length
-
-  const trenPerolehan: { tahun: number; jumlah: number; nilai: number }[] = []
-  for (let y = year - 4; y <= year; y++) {
-    const owned = assets.filter((a) => new Date(a.tanggalPerolehan).getFullYear() === y)
-    trenPerolehan.push({
-      tahun: y,
-      jumlah: owned.length,
-      nilai: owned.reduce((s, a) => s + a.nilaiPerolehan, 0),
-    })
+    const tahun = a.tanggalPerolehan.slice(0, 4)
+    if (tahun === String(year)) total.baru += 1
+    const t = tren.get(tahun)
+    if (t) {
+      t.jumlah += 1
+      t.nilai += nilai
+    }
   }
 
   return {
-    totalAset: assets.length,
-    totalNilaiPerolehan,
-    totalNilaiBuku,
-    totalPenyusutan,
+    totalAset: total.jumlah,
+    totalNilaiPerolehan: total.nilai,
+    totalNilaiBuku: total.buku,
+    totalPenyusutan: total.susut,
     totalSkpd: skpdList.length,
-    asetBaruTahunIni: assets.filter((a) => new Date(a.tanggalPerolehan).getFullYear() === year).length,
-    asetRusak: assets.filter((a) => a.kondisi === 'RUSAK_BERAT').length,
-    asetIdle: assets.filter((a) => a.status === 'IDLE').length,
+    asetBaruTahunIni: total.baru,
+    asetRusak: total.rusak,
+    asetIdle: total.idle,
     rkbmTotal: rkbmds.length,
-    rkbmDisetujui,
+    rkbmDisetujui: rkbmds.filter((r) => r.status === 'DISETUJUI' || r.status === 'SELESAI').length,
+    // Diisi oleh handler dari sesi opname.
     opnameProgress: 0,
-    perKib,
-    perSkpd,
-    trenPerolehan,
-    alerts: [
-      {
-        id: 'alert-1',
-        judul: 'Opname fisik belum selesai',
-        pesan: '3 SKPD melewati tenggat',
-        modul: 'Opname',
-        tanggal: new Date().toISOString(),
-        level: 'DANGER' as const,
-      },
-    ],
+    perKib: posList
+      .map((kib) => ({ kib, label: kib === 'LAIN' || kib === 'SEJARAH' ? POS_NON_KIB_LABEL[kib] : KIB_REF[kib].nama, ...pos.get(kib)! }))
+      .filter((item) => (item.kib !== 'LAIN' && item.kib !== 'SEJARAH') || item.jumlah > 0),
+    perSkpd: [...skpd.values()].sort((a, b) => b.nilai - a.nilai).slice(0, 7),
+    trenPerolehan: [...tren].map(([tahun, t]) => ({ tahun: Number(tahun), ...t })),
+    alerts: [],
     aktivitas: [],
   }
 }
-

@@ -14,6 +14,7 @@
   import StatusBadge from '$lib/components/StatusBadge.svelte'
   import Icon from '$lib/components/Icon.svelte'
   import WorkflowActionBar from '$lib/components/WorkflowActionBar.svelte'
+  import BeritaAcara from '$lib/components/BeritaAcara.svelte'
   import WorkflowStepper from '$lib/components/WorkflowStepper.svelte'
   import WorkflowTimeline from '$lib/components/WorkflowTimeline.svelte'
 
@@ -116,6 +117,10 @@
   <div class="card card__body mb-16">
     <WorkflowStepper status={item.status} />
   </div>
+
+  {#if item.module === 'PENGHAPUSAN'}
+    <BeritaAcara id={item.id} bingkai />
+  {/if}
 
   {#if item.catatanWorkflow && item.status === 'DITOLAK'}
     <div class="note note--danger mb-16">

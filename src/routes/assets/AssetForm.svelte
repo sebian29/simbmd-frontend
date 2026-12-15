@@ -8,6 +8,7 @@
     AssetDocument,
     AssetStatus,
     CaraPerolehan,
+    FundingSource,
     KibCode,
     Komptabilitas,
     KomptabilitasConfig,
@@ -31,6 +32,8 @@
     MAKS_JUMLAH_ASET,
   } from '$lib/types'
   import { formatRupiah } from '$lib/utils/format'
+  import { umurDariKodefikasi } from '$lib/umur-ekonomis'
+  import type { AturanUmurEkonomis } from '$lib/types'
   import {
     KOMPONEN_NOL,
     DEFAULT_KOMPTABILITAS_CONFIG,
@@ -39,10 +42,14 @@
   } from '$lib/utils/komptabilitas'
   import PageHeader from '$lib/components/PageHeader.svelte'
   import Icon from '$lib/components/Icon.svelte'
+  import DokumenAset from '$lib/components/DokumenAset.svelte'
   import ComboBox from '$lib/components/ComboBox.svelte'
   import LocationPicker from '$lib/components/LocationPicker.svelte'
   import CurrencyInput from '$lib/components/CurrencyInput.svelte'
   import Modal from '$lib/components/Modal.svelte'
+  import { uraiRegister } from '$lib/kode-register'
+  import { berpagu, pilihanSumberDana } from '$lib/sumber-dana'
+  import { KUNCI_RINCIAN, RINCIAN_KIB, type KunciRincian } from '$lib/aset-field'
   let { id }: { id?: string } = $props()
   const isEdit = $derived(Boolean(id))
 
@@ -50,6 +57,7 @@
     nama: string
     kodeRegister: string
     nibar: string
+    kodeLabel: string
     kib: KibCode
     golongan: string
     jenis: string
@@ -108,6 +116,14 @@
     lokasiProyek: string
     targetSelesai: string
     persentaseKemajuan: number
+    noSertifikat: string
+    tanggalSertifikat: string
+    penggunaanTanah: string
+    nomorPabrik: string
+    nomorBpkb: string
+    konstruksi: string
+    judul: string
+    pencipta: string
   }
 
   const today = new Date().toISOString().slice(0, 10)
@@ -116,6 +132,7 @@
     nama: '',
     kodeRegister: '',
     nibar: '',
+    kodeLabel: '',
     kib: 'B',
     golongan: '',
     jenis: '',
@@ -136,7 +153,7 @@
     kondisi: 'BAIK',
     status: 'AKTIF',
     caraPerolehan: 'APBD',
-    sumberDana: 'APBD Kabupaten',
+    sumberDana: '',
     nomorDokumen: '',
     pengurusBarang: '',
     penanggungJawab: '',
@@ -169,12 +186,31 @@
     lokasiProyek: '',
     targetSelesai: '',
     persentaseKemajuan: 0,
+    noSertifikat: '',
+    tanggalSertifikat: '',
+    penggunaanTanah: '',
+    nomorPabrik: '',
+    nomorBpkb: '',
+    konstruksi: '',
+    judul: '',
+    pencipta: '',
   })
 
   let errors = $state<Record<string, string>>({})
   let skpdList = $state<Skpd[]>([])
+  let sumberDanaList = $state<FundingSource[]>([])
   let locationList = $state<Location[]>([])
   let kodefikasiList = $state<KodefikasiBarang[]>([])
+  let aturanUmur = $state<AturanUmurEkonomis | null>(null)
+  const umurDariAturan = $derived(
+    aturanUmur
+      ? umurDariKodefikasi(form.kodefikasiId, kodefikasiList, aturanUmur.level, aturanUmur.nilai, KODEFIKASI_LEVEL_ORDER)
+      : null,
+  )
+  // Aset baru langsung memakai umur dari aturan; pada aset lama umurnya sudah termasuk tambahan pemeliharaan.
+  $effect(() => {
+    if (!isEdit && umurDariAturan !== null) form.umurEkonomis = umurDariAturan
+  })
   let komptabilitasConfig = $state<KomptabilitasConfig>(DEFAULT_KOMPTABILITAS_CONFIG)
   let foto = $state<AssetDocument[]>([])
   let dokumenLain = $state<AssetDocument[]>([])
@@ -198,12 +234,40 @@
   const jumlahUnit = $derived(bisaMassal ? Number(jumlah) || 0 : 1)
   const identitasUnik = $derived(
     [
-      form.nibar && 'NIBAR',
       form.platNo && 'plat nomor',
       form.noRangka && 'nomor rangka',
       form.noMesin && 'nomor mesin',
     ].filter(Boolean) as string[],
   )
+
+  /* ── Sumber dana mengikuti cara perolehan ───────────── */
+  const opsiSumber = $derived(pilihanSumberDana(sumberDanaList, form.caraPerolehan))
+  // Aset lama bisa memakai nama yang tidak ada di master; nilainya tetap ditampilkan agar tidak hilang.
+  let sumberAsli = $state('')
+  const sumberDiLuarMaster = $derived(Boolean(form.sumberDana) && !opsiSumber.includes(form.sumberDana))
+  $effect(() => {
+    if (loading) return
+    if (sumberDiLuarMaster && form.sumberDana === sumberAsli) return
+    if (!opsiSumber.includes(form.sumberDana)) form.sumberDana = opsiSumber.length === 1 ? opsiSumber[0] : ''
+  })
+
+  /* ── Pratinjau kode register ────────────────────────── */
+  const uraian = $derived(uraiRegister(form.kodeRegister))
+  $effect(() => {
+    if (isEdit || loading) return
+    const query = {
+      skpdId: form.skpdId,
+      lokasiId: form.lokasiId,
+      kodefikasiId: form.kodefikasiId,
+      komptabilitas: form.komptabilitas,
+      tanggalPerolehan: form.tanggalPerolehan,
+    }
+    let usang = false
+    api.assets.nextRegister(query)
+      .then((r) => { if (!usang) form.kodeRegister = r.kodeRegister })
+      .catch(() => { if (!usang) form.kodeRegister = '' })
+    return () => { usang = true }
+  })
 
   /** Nomor register terakhir bila beberapa unit dibuat berurutan. */
   const registerAkhir = $derived.by(() => {
@@ -212,33 +276,14 @@
     return cocok[1] + String(Number(cocok[2]) + jumlahUnit - 1).padStart(cocok[2].length, '0')
   })
 
-  /* ── Periode yang sudah tutup buku ──────────────────── */
-  let tahunDitutup = $state<number | undefined>(undefined)
-  $effect(() => {
-    const skpdId = form.skpdId
-    tahunDitutup = undefined
-    if (!skpdId) return
-    api.tutupBuku
-      .posisi(skpdId)
-      .then((p) => {
-        if (form.skpdId === skpdId) tahunDitutup = p.tahunTerakhirDitutup
-      })
-      .catch(() => {
-        // Server tetap menolak penyimpanan pada periode tertutup.
-      })
-  })
-  const periodeTertutup = $derived(
-    tahunDitutup !== undefined &&
-      Boolean(form.tanggalPerolehan) &&
-      new Date(form.tanggalPerolehan).getFullYear() <= tahunDitutup,
-  )
-
   /* ── Navigasi bagian formulir ───────────────────────── */
   const BAGIAN = [
-    { id: 'bagian-identitas', label: 'Identitas', fields: ['nama', 'jumlah', 'kib', 'kodeRekening', 'kodeRegister'] },
+    { id: 'bagian-identitas', label: 'Identitas', fields: ['kib', 'kodeRekening', 'nama', 'jumlah'] },
+    { id: 'bagian-rincian', label: 'Rincian teknis', fields: ['persentaseKemajuan', 'tahunPembuatan'] },
     { id: 'bagian-lokasi', label: 'Lokasi', fields: ['skpdId', 'lokasiId', 'latitude', 'longitude'] },
-    { id: 'bagian-nilai', label: 'Perolehan dan nilai', fields: ['tanggalPerolehan', 'tanggalDokumen', 'nilaiPerolehan', 'umurEkonomis'] },
+    { id: 'bagian-nilai', label: 'Perolehan dan nilai', fields: ['tanggalPerolehan', 'tanggalDokumen', 'nilaiPerolehan', 'umurEkonomis', 'sumberDana'] },
     { id: 'bagian-foto', label: 'Foto', fields: [] },
+    { id: 'bagian-dokumen', label: 'Dokumen', fields: [] },
   ]
   const jumlahGalat = (fields: string[]) => fields.filter((key) => errors[key]).length
 
@@ -358,6 +403,7 @@
       nama: asset.nama,
       kodeRegister: asset.kodeRegister,
       nibar: asset.nibar ?? '',
+      kodeLabel: asset.kodeLabel ?? '',
       kib: asset.kib,
       golongan: asset.golongan,
       jenis: asset.jenis,
@@ -411,6 +457,14 @@
       lokasiProyek: asset.lokasiProyek ?? '',
       targetSelesai: asset.targetSelesai ?? '',
       persentaseKemajuan: asset.persentaseKemajuan ?? 0,
+      noSertifikat: asset.noSertifikat ?? '',
+      tanggalSertifikat: asset.tanggalSertifikat ?? '',
+      penggunaanTanah: asset.penggunaanTanah ?? '',
+      nomorPabrik: asset.nomorPabrik ?? '',
+      nomorBpkb: asset.nomorBpkb ?? '',
+      konstruksi: asset.konstruksi ?? '',
+      judul: asset.judul ?? '',
+      pencipta: asset.pencipta ?? '',
     }
     komptabilitasManual = asset.komptabilitas
       ? asset.komptabilitas !== klasifikasiKomptabilitas(asset.kib, asset.nilaiPerolehan, komptabilitasConfig)
@@ -421,22 +475,27 @@
 
   onMount(async () => {
     try {
-      const [skpds, locations, config, register, kodefikasi] = await Promise.all([
+      const [skpds, locations, config, sumber, kodefikasi, aturan] = await Promise.all([
         api.master.skpd(),
         api.master.locations(),
         api.master.komptabilitas(),
-        isEdit ? Promise.resolve(null) : api.assets.nextRegister(),
+        api.master.fundingSources(),
         api.kodefikasi.list({ size: 500 }),
+        // Tanpa aturan, umur tetap bisa diisi manual seperti sebelumnya.
+        api.master.umurEkonomis().catch(() => null),
       ])
+      aturanUmur = aturan
       skpdList = skpds
       locationList = locations
       komptabilitasConfig = config
       kodefikasiList = kodefikasi.content
-      if (register) form.kodeRegister = register.kodeRegister
+      sumberDanaList = sumber
 
       if (isEdit && id) {
         const asset = await api.assets.get(id)
         applyAsset(asset)
+        sumberAsli = asset.sumberDana
+        ruanganAwal = asset.ruangan ?? ''
         kodeAwal = asset.kodeRekening ?? ''
       } else if (skpds.length) {
         const first = skpds[0]
@@ -485,30 +544,12 @@
     form.kodefikasiId = ''
     form.kodeRekening = ''
     form.namaRekening = ''
-    form.merk = ''
-    form.tipe = ''
-    form.platNo = ''
-    form.noRangka = ''
-    form.noMesin = ''
-    form.warnaTnkb = ''
-    form.tahunPembuatan = 0
-    form.cc = 0
-    form.bertingkat = false
-    form.beton = false
-    form.statusTanah = ''
-    form.jumlahLantai = 0
-    form.panjangJalan = 0
-    form.lebarJalan = 0
-    form.jenisJalan = ''
-    form.statusJalan = ''
-    form.warna = ''
-    form.ukuran = ''
-    form.bahan = ''
-    form.nilaiKontrak = 0
-    form.pelaksanaKontrak = ''
-    form.lokasiProyek = ''
-    form.targetSelesai = ''
-    form.persentaseKemajuan = 0
+    form.golongan = ''
+    form.jenis = ''
+    const isian = form as unknown as Record<string, unknown>
+    for (const key of KUNCI_RINCIAN) {
+      isian[key] = typeof isian[key] === 'number' ? 0 : typeof isian[key] === 'boolean' ? false : ''
+    }
     delete errors.kodeRekening
   }
 
@@ -526,6 +567,8 @@
   /* Aset lama tanpa kode rekening masih boleh diisi sekali. */
   let kodeAwal = $state('')
   const kodeTerkunci = $derived(isEdit && Boolean(kodeAwal))
+  // Ruangan yang masih kosong boleh diisi lewat form; selebihnya lewat mutasi.
+  let ruanganAwal = $state('')
 
   const kodefikasiFilteredByKib = $derived(
     kodefikasiList.filter((kfb) => kfb.kode.startsWith(KIB_REKENING_PREFIX[form.kib]) || kfb.id === form.kodefikasiId),
@@ -599,7 +642,7 @@
     }
     if (!form.kib) next.kib = 'Golongan KIB wajib dipilih.'
     if (!form.kodefikasiId) next.kodeRekening = 'Kode rekening wajib dipilih dari master kodefikasi.'
-    if (!form.kodeRegister.trim()) next.kodeRegister = 'Kode register wajib diisi.'
+    if (!form.sumberDana) next.sumberDana = 'Sumber dana wajib dipilih.'
     if (!form.skpdId) next.skpdId = 'SKPD pengguna wajib dipilih.'
     if (!form.lokasiId) next.lokasiId = 'Lokasi wajib dipilih.'
     if (!form.tanggalPerolehan) next.tanggalPerolehan = 'Tanggal perolehan wajib diisi.'
@@ -608,6 +651,14 @@
       next.nilaiPerolehan = 'Isi minimal satu komponen biaya lebih dari nol.'
     }
     if (Number(form.umurEkonomis) < 0) next.umurEkonomis = 'Umur ekonomis tidak boleh negatif.'
+    if (form.tanggalPerolehan > today) next.tanggalPerolehan = 'Tanggal perolehan tidak boleh melewati hari ini.'
+    if (form.tanggalDokumen > today) next.tanggalDokumen = 'Tanggal dokumen tidak boleh melewati hari ini.'
+    if (form.kib === 'F' && (form.persentaseKemajuan < 0 || form.persentaseKemajuan > 100)) {
+      next.persentaseKemajuan = 'Isi 0 sampai 100.'
+    }
+    if (form.kib === 'B' && form.tahunPembuatan && (form.tahunPembuatan < 1900 || form.tahunPembuatan > Number(today.slice(0, 4)))) {
+      next.tahunPembuatan = `Isi tahun 1900 sampai ${today.slice(0, 4)}.`
+    }
 
     if (form.latitude !== '' && form.latitude !== null && form.latitude !== undefined) {
       const lat = Number(form.latitude)
@@ -624,6 +675,19 @@
 
     errors = next
     return Object.keys(next).length === 0
+  }
+
+  const setRincian = (key: KunciRincian, nilai: string | number | boolean) => {
+    ;(form as unknown as Record<string, unknown>)[key] = nilai
+    delete errors[key]
+  }
+
+  // Pesan galat sebuah isian hilang begitu isian itu diubah.
+  const KUNCI_DARI_ID: Record<string, string> = { sumber: 'sumberDana', skpd: 'skpdId', lokasi: 'lokasiId', tanggal: 'tanggalPerolehan', umur: 'umurEkonomis' }
+  const bersihkan = (event: Event) => {
+    const { id } = event.target as HTMLElement
+    const kunci = id.startsWith('komponen-') ? 'nilaiPerolehan' : (KUNCI_DARI_ID[id] ?? id)
+    if (kunci !== 'latitude' && kunci !== 'longitude') delete errors[kunci]
   }
 
   const submit = (event: SubmitEvent) => {
@@ -661,6 +725,10 @@
         dokumen: [...foto, ...dokumenLain],
         fotoUrl: foto[0]?.url,
       }
+      // Kode register dan NIBAR ditetapkan server.
+      delete (payload as Record<string, unknown>).kodeRegister
+      delete (payload as Record<string, unknown>).nibar
+      delete (payload as Record<string, unknown>).kodeLabel
       delete (payload as Record<string, unknown>).latitude
       delete (payload as Record<string, unknown>).longitude
       delete (payload as Record<string, unknown>).komponen
@@ -724,7 +792,7 @@
     <div class="skeleton mt-16" style="height:38px"></div>
   </div>
 {:else}
-  <form onsubmit={submit} novalidate>
+  <form onsubmit={submit} oninput={bersihkan} onchange={bersihkan} novalidate>
     <nav class="bagian-nav" aria-label="Bagian formulir">
       {#each BAGIAN as bagian (bagian.id)}
         <button type="button" class="btn btn--ghost" onclick={() => keBagian(bagian.id)}>
@@ -766,6 +834,40 @@
             </div>
             <span class="field__hint">Golongan menentukan pilihan kode rekening dan rincian teknis di bawah.</span>
           </fieldset>
+
+          <div class="field span-2">
+            <label class="field__label" for="kodeRekening-input">Kode Rekening (Permendagri 108/2016) <span class="req">*</span></label>
+            <ComboBox
+              label=""
+              name="kodeRekening"
+              placeholder="Cari kode atau nama rekening…"
+              groups={kodefikasiGroups}
+              value={form.kodefikasiId}
+              disabled={kodeTerkunci || filteredKodefikasi.length === 0}
+              searchable={true}
+              onchange={(detail) => {
+                const found = kodefikasiList.find((k) => k.id === detail.value)
+                if (found) {
+                  // Jenis barang yang diketik sendiri tidak ditimpa.
+                  if (!form.jenis.trim() || form.jenis === form.namaRekening) form.jenis = found.nama
+                  form.golongan = found.kode
+                  form.kodefikasiId = found.id
+                  form.kodeRekening = found.kode
+                  form.namaRekening = found.nama
+                  delete errors.kodeRekening
+                }
+              }}
+            />
+            {#if errors.kodeRekening}<span class="field__error">{errors.kodeRekening}</span>{/if}
+            <span class="field__hint">
+              {#if kodeTerkunci}
+                KIB dan kode rekening hanya dapat diubah lewat
+                <a href={`#/reklasifikasi?aset=${id}`}>pengajuan reklasifikasi</a>.
+              {:else}
+                Hanya kode pada KIB {form.kib} yang ditampilkan.
+              {/if}
+            </span>
+          </div>
 
           <div class="field" class:span-2={!bisaMassal}>
             <label class="field__label" for="nama">Nama Aset <span class="req">*</span></label>
@@ -810,191 +912,95 @@
             </div>
           {/if}
 
-          <div class="field">
-            <label class="field__label" for="kodeRegister">Kode Register <span class="req">*</span></label>
-            <input
-              id="kodeRegister"
-              class="input mono"
-              class:input--invalid={errors.kodeRegister}
-              readonly
-              bind:value={form.kodeRegister}
-            />
+          <div class="field span-2">
+            <label class="field__label" for="kodeRegister">Kode Register</label>
+            <input id="kodeRegister" class="input mono" readonly value={form.kodeRegister} placeholder="Terisi setelah SKPD, lokasi, dan kode rekening dipilih" />
+            {#if uraian}
+              <span class="field__hint">
+                Lokasi <span class="mono">{uraian.lokasi}</span>, barang <span class="mono">{uraian.barang}</span>,
+                tahun {uraian.tahun}, nomor urut <span class="mono">{String(uraian.urut).padStart(6, '0')}</span>.
+              </span>
+            {/if}
             <span class="field__hint">
               {isEdit
-                ? 'Nomor register tidak dapat diubah.'
+                ? 'Disusun ulang otomatis bila tahun perolehan atau status intra/ekstrakomptabel berubah.'
                 : registerAkhir
-                  ? `Dipakai berurutan sampai ${registerAkhir}.`
-                  : 'Nomor urut dibuat otomatis dengan format REG/tahun/urut.'}
+                  ? `Dibuat otomatis, dipakai berurutan sampai nomor urut ${registerAkhir.slice(-6)}.`
+                  : 'Dibuat otomatis. Nomor urut pasti ditetapkan saat disimpan.'}
             </span>
-            {#if errors.kodeRegister}<span class="field__error">{errors.kodeRegister}</span>{/if}
           </div>
 
-          <div class="field">
+          <div class="field span-2">
             <label class="field__label" for="nibar">NIBAR</label>
-            <input id="nibar" class="input mono" placeholder="Nomor inventaris barang" bind:value={form.nibar} />
+            <input id="nibar" class="input mono" readonly value={isEdit ? form.nibar : form.kodeRegister} />
+            <span class="field__hint">Kode register saat barang pertama kali diperoleh (Permendagri 47/2021). Unik dan tidak pernah berubah.</span>
           </div>
-
-          <div class="field">
-            <label class="field__label" for="kodeRekening-input">Kode Rekening (Permendagri 108/2016) <span class="req">*</span></label>
-            <ComboBox
-              label=""
-              name="kodeRekening"
-              placeholder={form.kib ? 'Cari kode atau nama rekening…' : 'Pilih Golongan KIB terlebih dahulu'}
-              groups={kodefikasiGroups}
-              value={form.kodefikasiId}
-              disabled={kodeTerkunci || !form.kib || filteredKodefikasi.length === 0}
-              searchable={true}
-              onchange={(detail) => {
-                const found = kodefikasiList.find((k) => k.id === detail.value)
-                if (found) {
-                  form.kodefikasiId = found.id
-                  form.kodeRekening = found.kode
-                  form.namaRekening = found.nama
-                  delete errors.kodeRekening
-                }
-              }}
-            />
-            {#if errors.kodeRekening}<span class="field__error">{errors.kodeRekening}</span>{/if}
-            <span class="field__hint">
-              {#if kodeTerkunci}
-                KIB dan kode rekening hanya dapat diubah lewat
-                <a href={`#/reklasifikasi?aset=${id}`}>pengajuan reklasifikasi</a>.
-              {:else}
-                Kode rekening difilter otomatis sesuai Golongan KIB yang dipilih. Gunakan kotak pencarian untuk menyaring.
-              {/if}
-            </span>
+          <div class="field span-2">
+            <label class="field__label" for="kode-label">Kode Label</label>
+            <input id="kode-label" class="input mono" readonly value={form.kodeLabel} placeholder="Terisi otomatis saat disimpan" />
+            <span class="field__hint">Penanda pendek pada stiker barang. Tidak berubah setelah dibuat.</span>
           </div>
 
           <div class="field span-2">
             <label class="field__label" for="jenis">Jenis Barang</label>
-            <input id="jenis" class="input" bind:value={form.jenis} placeholder="mis. Komputer Jinjing" />
+            <input id="jenis" class="input" bind:value={form.jenis} />
+            <span class="field__hint">Terisi dari kode rekening dan boleh disesuaikan.</span>
           </div>
 
           <div class="field span-2">
             <label class="field__label" for="spesifikasi">Spesifikasi</label>
-            <textarea
-              id="spesifikasi"
-              class="textarea"
-              rows="2"
-              placeholder="Prosesor, RAM, kapasitas, bahan, dimensi, dsb."
-              bind:value={form.spesifikasi}
-            ></textarea>
+            <textarea id="spesifikasi" class="textarea" rows="2" bind:value={form.spesifikasi}></textarea>
           </div>
+        </div>
+      </div>
+    </section>
 
-          <div class="field span-2" class:hidden={form.kib !== 'B'}>
-            <label class="field__label" for="merk">Merk</label>
-            <input id="merk" class="input" bind:value={form.merk} placeholder="mis. Lenovo" />
-            {#if errors.merk}<span class="field__error">{errors.merk}</span>{/if}
-          </div>
-          <div class="field" class:hidden={form.kib !== 'B'}>
-            <label class="field__label" for="tipe">Tipe / Model</label>
-            <input id="tipe" class="input" bind:value={form.tipe} placeholder="mis. ThinkPad T14" />
-          </div>
-          <div class="field" class:hidden={form.kib !== 'B'}>
-            <label class="field__label" for="platNo">Plat Nomor</label>
-            <input id="platNo" class="input" bind:value={form.platNo} placeholder="mis. B 1234 CD" />
-          </div>
-          <div class="field" class:hidden={form.kib !== 'B'}>
-            <label class="field__label" for="noRangka">No. Rangka</label>
-            <input id="noRangka" class="input" bind:value={form.noRangka} placeholder="mis. LRG123456789" />
-          </div>
-          <div class="field" class:hidden={form.kib !== 'B'}>
-            <label class="field__label" for="noMesin">No. Mesin</label>
-            <input id="noMesin" class="input" bind:value={form.noMesin} placeholder="mis. MES123456789" />
-          </div>
-          <div class="field" class:hidden={form.kib !== 'B'}>
-            <label class="field__label" for="warnaTnkb">Warna TNKB</label>
-            <input id="warnaTnkb" class="input" bind:value={form.warnaTnkb} placeholder="mis. Hijau" />
-          </div>
-          <div class="field" class:hidden={form.kib !== 'B'}>
-            <label class="field__label" for="tahunPembuatan">Tahun Pembuatan</label>
-            <input id="tahunPembuatan" type="number" min="1900" max={new Date().getFullYear()} class="input" bind:value={form.tahunPembuatan} />
-          </div>
-          <div class="field" class:hidden={form.kib !== 'B'}>
-            <label class="field__label" for="cc">Cilinder (cc), untuk kendaraan bermotor</label>
-            <input id="cc" type="number" min="0" class="input" bind:value={form.cc} placeholder="mis. 1500" />
-            <span class="field__hint">Disiapkan untuk Kendaraan Dinas (KIB B golongan 1.3.2.06).</span>
-          </div>
-
-          <div class="field span-2" class:hidden={form.kib !== 'C'}>
-            <label class="field__label" for="bertingkat">Bertingkat <span class="req">*</span></label>
-            <select id="bertingkat" class="select" bind:value={form.bertingkat}>
-              <option value={false}>Tidak bertingkat</option>
-              <option value={true}>Bertingkat</option>
-            </select>
-          </div>
-          <div class="field" class:hidden={form.kib !== 'C'}>
-            <label class="field__label" for="beton">Beton <span class="req">*</span></label>
-            <select id="beton" class="select" bind:value={form.beton}>
-              <option value={false}>Tidak beton</option>
-              <option value={true}>Beton</option>
-            </select>
-          </div>
-          <div class="field span-2" class:hidden={form.kib !== 'C'}>
-            <label class="field__label" for="statusTanah">Status Tanah</label>
-            <input id="statusTanah" class="input" bind:value={form.statusTanah} placeholder="mis. Hak Pakai, Hak Guna Bangunan" />
-          </div>
-          <div class="field" class:hidden={form.kib !== 'C'}>
-            <label class="field__label" for="jumlahLantai">Jumlah Lantai</label>
-            <input id="jumlahLantai" type="number" min="0" class="input" bind:value={form.jumlahLantai} />
-          </div>
-
-          <div class="field span-2" class:hidden={form.kib !== 'A'}>
-            <label class="field__label" for="statusTanahA">Status Hak Tanah</label>
-            <input id="statusTanahA" class="input" bind:value={form.statusTanah} placeholder="mis. Hak Milik, Hak Pakai" />
-          </div>
-
-          <div class="field span-2" class:hidden={form.kib !== 'D'}>
-            <label class="field__label" for="panjangJalan">Panjang Jalan (meter)</label>
-            <input id="panjangJalan" type="number" min="0" class="input" bind:value={form.panjangJalan} placeholder="mis. 500" />
-          </div>
-          <div class="field" class:hidden={form.kib !== 'D'}>
-            <label class="field__label" for="lebarJalan">Lebar Jalan (meter)</label>
-            <input id="lebarJalan" type="number" min="0" step="any" class="input" bind:value={form.lebarJalan} placeholder="mis. 7" />
-          </div>
-          <div class="field span-2" class:hidden={form.kib !== 'D'}>
-            <label class="field__label" for="jenisJalan">Jenis Jalan</label>
-            <input id="jenisJalan" class="input" bind:value={form.jenisJalan} placeholder="mis. Jalan Raya, Jalan Lingkungan" />
-          </div>
-          <div class="field" class:hidden={form.kib !== 'D'}>
-            <label class="field__label" for="statusJalan">Status Jalan</label>
-            <input id="statusJalan" class="input" bind:value={form.statusJalan} placeholder="mis. Aspal, Beton, Dinding Bata" />
-          </div>
-
-          <div class="field span-2" class:hidden={form.kib !== 'E'}>
-            <label class="field__label" for="warna">Warna</label>
-            <input id="warna" class="input" bind:value={form.warna} placeholder="mis. Abu-abu" />
-          </div>
-          <div class="field" class:hidden={form.kib !== 'E'}>
-            <label class="field__label" for="ukuran">Ukuran / Dimensi</label>
-            <input id="ukuran" class="input" bind:value={form.ukuran} placeholder="mis. 2 x 1.5 m" />
-          </div>
-          <div class="field span-2" class:hidden={form.kib !== 'E'}>
-            <label class="field__label" for="bahan">Bahan</label>
-            <input id="bahan" class="input" bind:value={form.bahan} placeholder="mis. Kayu, Besi, Plastik" />
-          </div>
-
-          <div class="field span-2" class:hidden={form.kib !== 'F'}>
-            <label class="field__label" for="nilaiKontrak">Nilai Kontrak (Rp)</label>
-            <input id="nilaiKontrak" type="number" min="0" class="input" bind:value={form.nilaiKontrak} placeholder="0" />
-          </div>
-          <div class="field span-2" class:hidden={form.kib !== 'F'}>
-            <label class="field__label" for="pelaksanaKontrak">Pelaksana Kontrak</label>
-            <input id="pelaksanaKontrak" class="input" bind:value={form.pelaksanaKontrak} placeholder="mis. CV Karya Abadi" />
-          </div>
-          <div class="field span-2" class:hidden={form.kib !== 'F'}>
-            <label class="field__label" for="lokasiProyek">Lokasi Proyek</label>
-            <input id="lokasiProyek" class="input" bind:value={form.lokasiProyek} placeholder="mis. Gedung Kantor SKPD" />
-          </div>
-          <div class="field" class:hidden={form.kib !== 'F'}>
-            <label class="field__label" for="targetSelesai">Target Selesai</label>
-            <input id="targetSelesai" type="date" class="input" bind:value={form.targetSelesai} />
-          </div>
-          <div class="field" class:hidden={form.kib !== 'F'}>
-            <label class="field__label" for="persentaseKemajuan">Persentase Kemajuan (%)</label>
-            <input id="persentaseKemajuan" type="number" min="0" max="100" class="input" bind:value={form.persentaseKemajuan} />
-          </div>
-
+    <section class="card mb-16 bagian" id="bagian-rincian" tabindex="-1" aria-label="Rincian teknis">
+      <div class="card__head">
+        <div>
+          <div class="card__title">Rincian Teknis KIB {form.kib}</div>
+          <div class="card__sub">{KIB_REF[form.kib].nama}. Tidak wajib; isi sesuai dokumen atau fisik barang.</div>
+        </div>
+        <Icon name="file" size={18} />
+      </div>
+      <div class="card__body">
+        <div class="form-grid form-grid--3">
+          {#each RINCIAN_KIB[form.kib] as f (form.kib + f.key)}
+            <div class="field">
+              <label class="field__label" for={f.key}>{f.label}</label>
+              {#if f.tipe === 'uang'}
+                <CurrencyInput id={f.key} bind:value={form.nilaiKontrak} showTerbilang={false} placeholder="0" />
+              {:else if f.tipe === 'yaTidak'}
+                <select id={f.key} class="select" value={form[f.key] ? 'ya' : 'tidak'} onchange={(e) => setRincian(f.key, e.currentTarget.value === 'ya')}>
+                  <option value="tidak">{f.pilihan?.[0]}</option>
+                  <option value="ya">{f.pilihan?.[1]}</option>
+                </select>
+              {:else if f.tipe === 'angka'}
+                <input
+                  id={f.key}
+                  type="number"
+                  inputmode="decimal"
+                  min="0"
+                  max={f.maks}
+                  step="any"
+                  class="input"
+                  class:input--invalid={errors[f.key]}
+                  value={form[f.key] || ''}
+                  onchange={(e) => setRincian(f.key, Number(e.currentTarget.value) || 0)}
+                />
+              {:else}
+                <input
+                  id={f.key}
+                  type={f.tipe === 'tanggal' ? 'date' : 'text'}
+                  class="input"
+                  placeholder={f.contoh}
+                  value={String(form[f.key])}
+                  oninput={(e) => setRincian(f.key, e.currentTarget.value)}
+                />
+              {/if}
+              {#if errors[f.key]}<span class="field__error">{errors[f.key]}</span>{/if}
+            </div>
+          {/each}
         </div>
       </div>
     </section>
@@ -1016,14 +1022,21 @@
               class="select"
               class:select--invalid={errors.skpdId}
               value={form.skpdId}
+              disabled={isEdit}
               onchange={(e) => onSkpdChange(e.currentTarget.value)}
             >
               <option value="">Pilih SKPD…</option>
-              {#each skpdList as skpd (skpd.id)}
-                <option value={skpd.id}>{skpd.nama}</option>
+              {#each skpdList.filter((s) => s.aktif || s.id === form.skpdId) as skpd (skpd.id)}
+                <option value={skpd.id}>{skpd.kode} {skpd.nama}</option>
               {/each}
             </select>
             {#if errors.skpdId}<span class="field__error">{errors.skpdId}</span>{/if}
+            {#if isEdit}
+              <span class="field__hint">
+                SKPD, lokasi, dan ruangan yang sudah tercatat hanya dapat diubah lewat
+                <a href={`#/mutasi?aset=${id}`}>mutasi barang</a>.
+              </span>
+            {/if}
           </div>
 
           <div class="field">
@@ -1038,6 +1051,7 @@
               class="select"
               class:select--invalid={errors.lokasiId}
               value={form.lokasiId}
+              disabled={isEdit}
               onchange={(e) => onLokasiChange(e.currentTarget.value)}
             >
               <option value="">Pilih lokasi…</option>
@@ -1050,7 +1064,7 @@
 
           <div class="field">
             <label class="field__label" for="ruangan">Ruangan</label>
-            <input id="ruangan" class="input" bind:value={form.ruangan} placeholder="mis. Ruang 201" />
+            <input id="ruangan" class="input" bind:value={form.ruangan} disabled={Boolean(ruanganAwal)} placeholder="mis. Ruang 201" />
           </div>
 
           <div class="field">
@@ -1058,13 +1072,13 @@
             <input id="pengurus" class="input" bind:value={form.pengurusBarang} />
           </div>
 
+          <div class="field">
+            <label class="field__label" for="pj">Penanggung Jawab</label>
+            <input id="pj" class="input" bind:value={form.penanggungJawab} placeholder="mis. Kepala Bidang" />
+          </div>
+
           <div class="field span-2">
-            <label class="field__label" for="alamat">
-              Alamat Lokasi
-              <span class="field__hint" style="display:inline;margin-left:6px;font-weight:normal">
-                (Terisi otomatis dari pencarian atau penitikan marker pada peta)
-              </span>
-            </label>
+            <label class="field__label" for="alamat">Alamat Lokasi</label>
             <textarea
               id="alamat"
               class="textarea"
@@ -1129,11 +1143,6 @@
               onClearLocation={handleClearLocation}
             />
           </div>
-
-          <div class="field">
-            <label class="field__label" for="pj">Penanggung Jawab</label>
-            <input id="pj" class="input" bind:value={form.penanggungJawab} placeholder="mis. Kepala Bidang" />
-          </div>
         </div>
       </div>
     </section>
@@ -1158,11 +1167,6 @@
               bind:value={form.tanggalPerolehan}
             />
             {#if errors.tanggalPerolehan}<span class="field__error">{errors.tanggalPerolehan}</span>{/if}
-            {#if periodeTertutup}
-              <span class="field__hint peringatan">
-                Buku sampai tahun {tahunDitutup} sudah ditutup untuk SKPD ini. Nilai pada periode itu tidak dapat diubah.
-              </span>
-            {/if}
           </div>
 
           <div class="field">
@@ -1183,8 +1187,14 @@
 
           <div class="field">
             <label class="field__label" for="umur">Umur Ekonomis (tahun)</label>
-            <input id="umur" type="number" min="0" class="input" bind:value={form.umurEkonomis} />
-            <span class="field__hint">0 = tidak disusutkan (mis. tanah)</span>
+            <input id="umur" type="number" min="0" class="input" bind:value={form.umurEkonomis} readonly={umurDariAturan !== null} />
+            <span class="field__hint">
+              {#if umurDariAturan !== null && aturanUmur}
+                Mengikuti aturan kode barang level {KODEFIKASI_LEVEL_LABEL[aturanUmur.level]}. Ubah di Pengaturan.
+              {:else}
+                0 = tidak disusutkan (mis. tanah)
+              {/if}
+            </span>
           </div>
 
           <div class="span-3 nilai-panel">
@@ -1246,8 +1256,18 @@
           </div>
 
           <div class="field">
-            <label class="field__label" for="sumber">Sumber Dana</label>
-            <input id="sumber" class="input" bind:value={form.sumberDana} />
+            <label class="field__label" for="sumber">Sumber Dana <span class="req">*</span></label>
+            <select id="sumber" class="select" class:input--invalid={errors.sumberDana} bind:value={form.sumberDana}>
+              <option value="" disabled>Pilih sumber dana</option>
+              {#if sumberDiLuarMaster}<option value={form.sumberDana}>{form.sumberDana} (tidak ada di master)</option>{/if}
+              {#each opsiSumber as nama (nama)}
+                <option value={nama}>{nama}</option>
+              {/each}
+            </select>
+            {#if !opsiSumber.length}
+              <span class="field__hint">Master belum punya sumber dana untuk cara perolehan ini. <a href="#/master?tab=dana">Tambah di Master Data</a>.</span>
+            {/if}
+            {#if errors.sumberDana}<span class="field__error">{errors.sumberDana}</span>{/if}
           </div>
 
           <div class="field">
@@ -1296,17 +1316,12 @@
             <label class="field__label" for="status">Status Penggunaan</label>
             <select id="status" class="select" value={form.status} onchange={(e) => (form.status = e.currentTarget.value as AssetStatus)}>
               {#each Object.entries(STATUS_LABEL) as [value, label] (value)}
-                <option {value}>{label}</option>
+                <!-- Status hapus dan musnah hanya lahir dari proses penghapusan. -->
+                <option {value} disabled={(value === 'DIHAPUSKAN' || value === 'DIMUSNAHKAN') && form.status !== value}>{label}</option>
               {/each}
             </select>
           </div>
 
-          {#if form.kib === 'A' || form.kib === 'C' || form.kib === 'D'}
-            <div class="field">
-              <label class="field__label" for="luas">Luas (m²)</label>
-              <input id="luas" type="number" min="0" class="input" bind:value={form.luas} />
-            </div>
-          {/if}
         </div>
       </div>
     </section>
@@ -1382,6 +1397,19 @@
       </div>
     </section>
 
+    <section class="card mb-16 bagian" id="bagian-dokumen" tabindex="-1" aria-label="Dokumen aset">
+      <div class="card__head">
+        <div>
+          <div class="card__title">Dokumen Pendukung</div>
+          <div class="card__sub">Bukti perolehan dan kepemilikan barang</div>
+        </div>
+        <Icon name="file" size={18} />
+      </div>
+      <div class="card__body">
+        <DokumenAset bind:dokumen={dokumenLain} kib={form.kib} dibayar={berpagu(form.caraPerolehan)} />
+      </div>
+    </section>
+
     <div class="bar-simpan">
       <div class="bar-simpan__ringkas" aria-live="polite">
         {#if jumlahUnit > 1}
@@ -1406,7 +1434,7 @@
       <div><dt>Barang</dt><dd>{form.nama}</dd></div>
       <div><dt>Golongan</dt><dd>KIB {form.kib}, {KIB_REF[form.kib].nama}</dd></div>
       <div><dt>SKPD</dt><dd>{form.skpdNama}</dd></div>
-      <div><dt>Register</dt><dd>{form.kodeRegister} sampai {registerAkhir}</dd></div>
+      <div><dt>Register</dt><dd class="mono">{form.kodeRegister} sampai nomor urut {registerAkhir.slice(-6)}</dd></div>
       <div><dt>Nilai per unit</dt><dd>{formatRupiah(nilaiTotal)}</dd></div>
       <div><dt>Total nilai</dt><dd><strong>{formatRupiah(nilaiTotal * jumlahUnit)}</strong></dd></div>
     </dl>

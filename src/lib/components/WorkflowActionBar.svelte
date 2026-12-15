@@ -10,6 +10,7 @@
   } from '$lib/workflow'
   import Icon from './Icon.svelte'
   import Modal from './Modal.svelte'
+  import BeritaAcara from './BeritaAcara.svelte'
 
   let {
     module,
@@ -33,6 +34,8 @@
   let catatan = $state('')
   let busy = $state(false)
   let error = $state('')
+  let dokumenLengkap = $state(true)
+  const perluDokumen = $derived(module === 'PENGHAPUSAN' && pending === 'SELESAIKAN')
 
   const actions = $derived(
     allowedActions(auth.user?.role, {
@@ -50,6 +53,8 @@
     pending = action
     catatan = ''
     error = ''
+    // Penghapusan menunggu panel berita acara memastikan kelengkapannya.
+    dokumenLengkap = !(module === 'PENGHAPUSAN' && action === 'SELESAIKAN')
   }
 
   const close = () => {
@@ -115,6 +120,10 @@
       </div>
     </div>
 
+    {#if perluDokumen}
+      <BeritaAcara {id} onlengkap={(lengkap) => (dokumenLengkap = lengkap)} />
+    {/if}
+
     <div class="field mt-16">
       <label class="field__label" for="wf-catatan">Catatan</label>
       {#if noteRequired}
@@ -146,7 +155,7 @@
 
   {#snippet footer()}
     <button class="btn" onclick={close} disabled={busy}>Batal</button>
-    <button class="btn btn--{meta?.tone ?? 'primary'}" onclick={confirm} disabled={busy}>
+    <button class="btn btn--{meta?.tone ?? 'primary'}" onclick={confirm} disabled={busy || !dokumenLengkap}>
       <Icon name={meta?.icon ?? 'check'} size={15} />
       {busy ? 'Memproses…' : (meta?.label ?? 'Lanjutkan')}
     </button>

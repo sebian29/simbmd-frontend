@@ -11,27 +11,31 @@
     ROLE_LABEL,
     type Asset,
     type KodefikasiBarang,
+    type MutasiBarang,
     type Reklasifikasi,
     type ReklasifikasiSebab,
     type ReklasifikasiTujuan,
-    type TutupBukuAksi,
+    type PersetujuanAksi,
   } from '$lib/types'
   import { SEBAB_REKLASIFIKASI, TUJUAN_LABEL, kibDariKode, pilihanDokumen, tujuanSah } from '$lib/reklasifikasi'
-  import { aksiTutupBuku, pengajuanBerjalan } from '$lib/tutup-buku'
+  import { aksiPersetujuan, pengajuanBerjalan } from '$lib/persetujuan'
   import { formatDate, formatDateTime, formatRupiah } from '$lib/utils/format'
+  import { tick } from 'svelte'
+  import PilihAset from '$lib/components/PilihAset.svelte'
   import PageHeader from '$lib/components/PageHeader.svelte'
   import Modal from '$lib/components/Modal.svelte'
   import Icon from '$lib/components/Icon.svelte'
 
   let daftar = $state<Reklasifikasi[]>([])
+  let mutasiList = $state<MutasiBarang[]>([])
   let kodeList = $state<KodefikasiBarang[]>([])
   let loading = $state(true)
   let error = $state('')
   let saving = $state(false)
 
   let formOpen = $state(false)
-  let cari = $state('')
-  let hasilCari = $state<Asset[] | null>(null)
+  let skpdSendiriId = $state('')
+  let siapCari = $state(false)
   let aset = $state<Asset | null>(null)
   let sebab = $state<ReklasifikasiSebab | ''>('')
   let tujuan = $state<ReklasifikasiTujuan | ''>('')
@@ -42,6 +46,11 @@
   let pendukung = $state('')
   let keterangan = $state('')
   let galat = $state('')
+  type Kunci = 'aset' | 'sebab' | 'kode' | 'dokumen' | 'nomor' | 'tanggal'
+  let errors = $state<Partial<Record<Kunci, string>>>({})
+
+  const sekarang = new Date()
+  const hariIni = new Date(sekarang.getTime() - sekarang.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
 
   let terpilih = $state<Reklasifikasi | null>(null)
   let catatan = $state('')
@@ -52,7 +61,7 @@
     SELESAI: { label: 'Selesai', kelas: 'badge--success' },
     DITOLAK: { label: 'Ditolak', kelas: 'badge--danger' },
   }
-  const LABEL_AKSI: Record<TutupBukuAksi, string> = {
+  const LABEL_AKSI: Record<PersetujuanAksi, string> = {
     AJUKAN: 'Diajukan', VERIFIKASI: 'Diverifikasi', SETUJUI: 'Disetujui', TOLAK: 'Ditolak',
   }
   const SEMUA_SEBAB = Object.keys(SEBAB_REKLASIFIKASI) as ReklasifikasiSebab[]
@@ -66,9 +75,21 @@
       options: kodeList.filter((k) => k.level === level && k.aktif && kibDariKode(k.kode) && k.id !== aset?.kodefikasiId),
     })).filter((g) => g.options.length),
   )
+  /* Alasan aset terpilih tidak bisa diajukan, ditampilkan sebelum pengguna mengisi form. */
+  const halangan = $derived.by(() => {
+    const a = aset
+    if (!a) return ''
+    if (auth.hasRole('PENGURUS_BARANG') && a.skpdNama !== auth.user?.skpdNama) return 'Aset ini milik SKPD lain.'
+    const berjalan = daftar.find((r) => r.assetId === a.id && pengajuanBerjalan(r))
+    if (berjalan) return `Aset ini masih punya pengajuan berjalan (${berjalan.nomor}).`
+    const mutasi = mutasiList.find((m) => pengajuanBerjalan(m) && m.aset.some((x) => x.assetId === a.id))
+    if (mutasi) return `Aset ini sedang dalam proses mutasi (${mutasi.nomor}).`
+    if (!sebabBerlaku.length) return 'Aset ini tidak dapat direklasifikasi pada posisi atau status sekarang.'
+    return ''
+  })
   const tindakan = $derived.by(() => {
     if (!terpilih || !pengajuanBerjalan(terpilih)) return []
-    return aksiTutupBuku(auth.user, terpilih.skpdNama, terpilih)
+    return aksiPersetujuan(auth.user, terpilih.skpdNama, terpilih)
   })
 
   /* Lampiran huruf F angka 2: reklasifikasi kurang pada pos asal, tambah pada pos tujuan. */
@@ -93,7 +114,8 @@
     loading = true
     error = ''
     try {
-      const [list, kode] = await Promise.all([api.reklasifikasi.list(), api.kodefikasi.list({ size: 500 })])
+      const [list, kode, mutasi] = await Promise.all([api.reklasifikasi.list(), api.kodefikasi.list({ size: 500 }), api.mutasi.list()])
+      mutasiList = mutasi
       daftar = [...list]
       kodeList = kode.content
     } catch (err) {
@@ -103,36 +125,39 @@
     }
   }
 
-  const pilihAset = (item: Asset | null) => {
-    aset = item
+  const resetPilihan = () => {
     sebab = ''
     tujuan = ''
     kodeId = ''
     dokJenis = ''
     galat = ''
+    errors = {}
+  }
+
+  // Pengurus Barang hanya mencari di SKPD-nya; disaring di server agar hasil tidak terpotong.
+  const siapkanPencarian = async () => {
+    if (!auth.hasRole('PENGURUS_BARANG')) {
+      siapCari = true
+      return
+    }
+    try {
+      const skpd = await api.master.skpd()
+      skpdSendiriId = skpd.find((x) => x.nama === auth.user?.skpdNama)?.id ?? ''
+      siapCari = Boolean(skpdSendiriId)
+    } catch (err) {
+      galat = pesan(err)
+    }
   }
 
   const bukaForm = () => {
-    pilihAset(null)
-    cari = ''
-    hasilCari = null
+    aset = null
+    resetPilihan()
     dokNomor = ''
     dokTanggal = ''
     pendukung = ''
     keterangan = ''
     formOpen = true
-  }
-
-  const cariAset = async (event: SubmitEvent) => {
-    event.preventDefault()
-    galat = ''
-    try {
-      const page = await api.assets.list({ q: cari.trim(), size: 8 })
-      const milik = auth.hasRole('PENGURUS_BARANG') ? auth.user?.skpdNama : undefined
-      hasilCari = page.content.filter((a) => !milik || a.skpdNama === milik)
-    } catch (err) {
-      galat = pesan(err)
-    }
+    if (!siapCari) void siapkanPencarian()
   }
 
   const pilihSebab = (value: ReklasifikasiSebab | '') => {
@@ -140,12 +165,24 @@
     tujuan = value && aset ? tujuanSah(aset, value)[0] : ''
     kodeId = ''
     dokJenis = ''
+    errors = {}
   }
 
   const ajukan = async (event: SubmitEvent) => {
     event.preventDefault()
-    if (!aset || !sebab || !tujuan || !dokJenis || !dokNomor.trim() || !dokTanggal || (tujuan === 'KODE_LAIN' && !kodeId)) {
-      galat = 'Lengkapi semua isian bertanda *.'
+    galat = ''
+    errors = {
+      aset: !aset ? 'Pilih aset yang direklasifikasi.' : halangan || undefined,
+      sebab: aset && !sebab ? 'Pilih penyebab.' : undefined,
+      kode: tujuan === 'KODE_LAIN' && !kodeId ? 'Pilih kode barang tujuan.' : undefined,
+      dokumen: sebab && !dokJenis ? 'Pilih jenis dokumen.' : undefined,
+      nomor: sebab && !dokNomor.trim() ? 'Isi nomor dokumen.' : undefined,
+      tanggal: sebab && !dokTanggal ? 'Isi tanggal dokumen.' : dokTanggal > hariIni ? 'Tanggal tidak boleh melewati hari ini.' : undefined,
+    }
+    const pertama = (Object.keys(errors) as Kunci[]).find((k) => errors[k])
+    if (pertama || !aset || !sebab || !tujuan) {
+      await tick()
+      document.getElementById(pertama === 'aset' ? 'rk-aset-cari' : `rk-${pertama}`)?.focus()
       return
     }
     saving = true
@@ -176,7 +213,7 @@
     galat = ''
   }
 
-  const tindak = async (aksi: TutupBukuAksi) => {
+  const tindak = async (aksi: PersetujuanAksi) => {
     if (!terpilih) return
     if (aksi === 'TOLAK' && !catatan.trim()) {
       galat = 'Isi alasan penolakan pada catatan.'
@@ -207,7 +244,7 @@
     try {
       const item = await api.assets.get(String(asetId))
       bukaForm()
-      pilihAset(item)
+      aset = item
     } catch (err) {
       toast.error(pesan(err))
     }
@@ -258,7 +295,7 @@
           <div class="text-sm">{item.sebelum.pos} ({item.sebelum.kodeBarang}) ke {item.sesudah.pos} ({item.sesudah.kodeBarang})</div>
         </div>
         <button type="button" class="btn" onclick={() => buka(item)}>
-          {pengajuanBerjalan(item) && aksiTutupBuku(auth.user, item.skpdNama, item).length ? 'Tinjau' : 'Rincian'}
+          {pengajuanBerjalan(item) && aksiPersetujuan(auth.user, item.skpdNama, item).length ? 'Tinjau' : 'Rincian'}
         </button>
       </li>
     {/each}
@@ -282,89 +319,103 @@
 {/if}
 
 <Modal open={formOpen} wide title="Ajukan reklasifikasi" subtitle="Formulir mengikuti Format II.F" onclose={() => (formOpen = false)}>
-  {#if !aset}
-    <form class="row gap-8" onsubmit={cariAset}>
-      <input class="input grow" type="search" aria-label="Cari aset" placeholder="Nama atau kode register" bind:value={cari} />
-      <button class="btn" type="submit">Cari aset</button>
-    </form>
-    {#if hasilCari && !hasilCari.length}
-      <p class="mt-16">Aset tidak ditemukan.</p>
-    {:else if hasilCari}
-      <ul class="daftar mt-16">
-        {#each hasilCari as item (item.id)}
-          <li><button type="button" class="btn pilihan" onclick={() => pilihAset(item)}>{item.nama}, {item.kodeRegister}</button></li>
-        {/each}
-      </ul>
-    {/if}
-    {#if galat}<p class="field__error" role="alert">{galat}</p>{/if}
-  {:else}
-    <form id="form-reklas" class="isian" onsubmit={ajukan} novalidate>
-      <dl class="rincian">
-        <dt>Barang</dt><dd>{aset.nama}</dd>
-        <dt>Kode register</dt><dd class="mono">{aset.kodeRegister}</dd>
-        <dt>Kode barang awal</dt><dd class="mono">{aset.kodeRekening ?? aset.golongan} {aset.namaRekening ?? aset.jenis}</dd>
-        <dt>Nilai perolehan</dt><dd>{formatRupiah(aset.nilaiPerolehan)}</dd>
-        <dt>Nilai buku</dt><dd>{formatRupiah(aset.nilaiBuku)}</dd>
-      </dl>
-      <button type="button" class="btn" onclick={() => pilihAset(null)}>Ganti aset</button>
+  <form id="form-reklas" class="form-bagian" onsubmit={ajukan} novalidate>
+    <section>
+      <h3>Aset <span class="req">*</span></h3>
+      {#if siapCari || aset}
+        <PilihAset id="rk-aset" bind:aset skpdId={skpdSendiriId} error={errors.aset} onpilih={resetPilihan} />
+      {/if}
+      {#if aset}
+        <dl class="rincian">
+          <dt>Kode barang sekarang</dt><dd>{aset.kodeRekening ?? aset.golongan} {aset.namaRekening ?? aset.jenis}</dd>
+          <dt>Nilai perolehan</dt><dd>{formatRupiah(aset.nilaiPerolehan)}</dd>
+          <dt>Nilai buku</dt><dd>{formatRupiah(aset.nilaiBuku)}</dd>
+        </dl>
+        {#if halangan}<div class="note note--warning" role="status"><Icon name="alert" /><div class="grow">{halangan}</div></div>{/if}
+      {/if}
+    </section>
 
-      {#if !sebabBerlaku.length}
-        <p role="status">Aset ini tidak dapat direklasifikasi pada posisi atau status sekarang.</p>
-      {:else}
+    {#if aset && !halangan}
+      <section>
+        <h3>Penyebab dan tujuan</h3>
         <label class="field">
-          <span class="field__label">Penyebab reklasifikasi *</span>
-          <select class="select" value={sebab} onchange={(e) => pilihSebab(e.currentTarget.value as ReklasifikasiSebab | '')}>
+          <span class="field__label">Penyebab reklasifikasi <span class="req">*</span></span>
+          <select id="rk-sebab" class="select" class:select--invalid={errors.sebab} value={sebab} onchange={(e) => pilihSebab(e.currentTarget.value as ReklasifikasiSebab | '')}>
             <option value="">Pilih penyebab</option>
             {#each sebabBerlaku as s (s)}
               <option value={s}>{SEBAB_REKLASIFIKASI[s].label} ({SEBAB_REKLASIFIKASI[s].pasal})</option>
             {/each}
           </select>
+          {#if errors.sebab}<span class="field__error">{errors.sebab}</span>{/if}
         </label>
-      {/if}
 
-      {#if sebab}
-        <label class="field">
-          <span class="field__label">Reklasifikasi ke *</span>
-          <select class="select" bind:value={tujuan} onchange={() => (kodeId = '')}>
-            {#each tujuanBerlaku as t (t)}<option value={t}>{TUJUAN_LABEL[t]}</option>{/each}
-          </select>
-        </label>
-        {#if tujuan === 'KODE_LAIN'}
-          <label class="field">
-            <span class="field__label">Kode barang tujuan *</span>
-            <select class="select" bind:value={kodeId}>
-              <option value="">Pilih kode barang</option>
-              {#each kodeGroups as group (group.label)}
-                <optgroup label={group.label}>
-                  {#each group.options as k (k.id)}<option value={k.id}>{k.kode} {k.nama}</option>{/each}
-                </optgroup>
-              {/each}
-            </select>
-          </label>
-        {:else if tujuan === 'BERSEJARAH'}
-          <p class="note">Setelah disetujui, barang dicatat dalam jumlah tanpa nilai dan keluar dari neraca.</p>
-        {:else if tujuan === 'KOMPTABILITAS'}
-          <p class="note">
-            Sekarang {KOMPTABILITAS_LABEL[aset.komptabilitas ?? 'INTRAKOMPTABEL']}. Setelah disetujui menjadi
-            {KOMPTABILITAS_LABEL[aset.komptabilitas === 'EKSTRAKOMPTABEL' ? 'INTRAKOMPTABEL' : 'EKSTRAKOMPTABEL']}.
-          </p>
+        {#if sebab}
+          {#if tujuanBerlaku.length > 1}
+            <fieldset class="pilihan-kartu">
+              <legend class="field__label">Reklasifikasi ke</legend>
+              <div>
+                {#each tujuanBerlaku as t (t)}
+                  <label class:aktif={tujuan === t}>
+                    <input type="radio" name="rk-tujuan" value={t} bind:group={tujuan} onchange={() => (kodeId = '')} />
+                    <span><strong>{TUJUAN_LABEL[t]}</strong></span>
+                  </label>
+                {/each}
+              </div>
+            </fieldset>
+          {:else if tujuan}
+            <p>Reklasifikasi ke: <strong>{TUJUAN_LABEL[tujuan]}</strong></p>
+          {/if}
+          {#if tujuan === 'KODE_LAIN'}
+            <label class="field">
+              <span class="field__label">Kode barang tujuan <span class="req">*</span></span>
+              <select id="rk-kode" class="select" class:select--invalid={errors.kode} bind:value={kodeId}>
+                <option value="">Pilih kode barang</option>
+                {#each kodeGroups as group (group.label)}
+                  <optgroup label={group.label}>
+                    {#each group.options as k (k.id)}<option value={k.id}>{k.kode} {k.nama}</option>{/each}
+                  </optgroup>
+                {/each}
+              </select>
+              {#if errors.kode}<span class="field__error">{errors.kode}</span>{/if}
+              <span class="field__hint">Bila golongan atau umur ekonomisnya berbeda, penyusutan mengikuti kode baru mulai bulan ini.</span>
+            </label>
+          {:else if tujuan === 'ASET_LAINNYA'}
+            <p class="note">Setelah disetujui, barang keluar dari golongan KIB {aset.kib}, berstatus tidak digunakan, dan penyusutannya tetap berjalan.</p>
+          {:else if tujuan === 'BERSEJARAH'}
+            <p class="note">Setelah disetujui, barang dicatat dalam jumlah tanpa nilai dan keluar dari neraca.</p>
+          {:else if tujuan === 'KOMPTABILITAS'}
+            <p class="note">
+              Sekarang {KOMPTABILITAS_LABEL[aset.komptabilitas ?? 'INTRAKOMPTABEL']}. Setelah disetujui menjadi
+              {KOMPTABILITAS_LABEL[aset.komptabilitas === 'EKSTRAKOMPTABEL' ? 'INTRAKOMPTABEL' : 'EKSTRAKOMPTABEL']}.
+            </p>
+          {/if}
         {/if}
+      </section>
+    {/if}
 
+    {#if aset && !halangan && sebab}
+      <section>
+        <h3>Dokumen sumber</h3>
         <label class="field">
-          <span class="field__label">Dokumen sumber *</span>
-          <select class="select" bind:value={dokJenis}>
+          <span class="field__label">Jenis dokumen <span class="req">*</span></span>
+          <select id="rk-dokumen" class="select" class:select--invalid={errors.dokumen} bind:value={dokJenis}>
             <option value="">Pilih jenis dokumen</option>
             {#each pilihanDokumen(sebab) as d (d)}<option value={d}>{d}</option>{/each}
           </select>
+          {#if errors.dokumen}<span class="field__error">{errors.dokumen}</span>{/if}
         </label>
-        <label class="field">
-          <span class="field__label">Nomor dokumen *</span>
-          <input class="input" bind:value={dokNomor} />
-        </label>
-        <label class="field">
-          <span class="field__label">Tanggal dokumen *</span>
-          <input class="input" type="date" bind:value={dokTanggal} />
-        </label>
+        <div class="kolom">
+          <label class="field">
+            <span class="field__label">Nomor dokumen <span class="req">*</span></span>
+            <input id="rk-nomor" class="input" class:input--invalid={errors.nomor} bind:value={dokNomor} />
+            {#if errors.nomor}<span class="field__error">{errors.nomor}</span>{/if}
+          </label>
+          <label class="field">
+            <span class="field__label">Tanggal dokumen <span class="req">*</span></span>
+            <input id="rk-tanggal" class="input" class:input--invalid={errors.tanggal} type="date" max={hariIni} bind:value={dokTanggal} />
+            {#if errors.tanggal}<span class="field__error">{errors.tanggal}</span>{/if}
+          </label>
+        </div>
         <label class="field">
           <span class="field__label">Dokumen pendukung lainnya</span>
           <input class="input" placeholder="Nama, nomor, tanggal" bind:value={pendukung} />
@@ -373,15 +424,14 @@
           <span class="field__label">Keterangan</span>
           <textarea class="textarea" rows="3" bind:value={keterangan}></textarea>
         </label>
-      {/if}
-      {#if galat}<p class="field__error" role="alert">{galat}</p>{/if}
-    </form>
-  {/if}
+      </section>
+    {/if}
+
+    {#if galat}<div class="note note--danger" role="alert"><Icon name="alert" /><div class="grow">{galat}</div></div>{/if}
+  </form>
   {#snippet footer()}
     <button type="button" class="btn" onclick={() => (formOpen = false)}>Batal</button>
-    {#if aset && sebab}
-      <button type="submit" form="form-reklas" class="btn btn--primary" disabled={saving}>{saving ? 'Mengirim...' : 'Kirim pengajuan'}</button>
-    {/if}
+    <button type="submit" form="form-reklas" class="btn btn--primary" disabled={saving || Boolean(halangan)}>{saving ? 'Mengirim…' : 'Kirim pengajuan'}</button>
   {/snippet}
 </Modal>
 
@@ -444,8 +494,7 @@
   .daftar { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   .daftar > li.card { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
   .daftar .grow { min-width: 220px; }
-  .pilihan { width: 100%; justify-content: flex-start; text-align: left; white-space: normal; height: auto; min-height: 44px; }
-  .isian { display: grid; gap: 12px; }
+  .kolom { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
   .rincian { display: grid; grid-template-columns: minmax(110px, max-content) minmax(0, 1fr); gap: 4px 12px; margin: 0; }
   .rincian dt { color: var(--text-2); }
   .rincian dd { margin: 0; overflow-wrap: anywhere; }

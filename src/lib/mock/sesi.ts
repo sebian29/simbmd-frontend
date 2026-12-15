@@ -51,6 +51,7 @@ const PUBLIK = new Set([
   'POST /auth/login',
   'POST /auth/refresh',
   'POST /auth/logout',
+  'GET /settings/login',
 ])
 
 export const endpointPublik = (method: string, path: string): boolean => PUBLIK.has(`${method} ${path}`)

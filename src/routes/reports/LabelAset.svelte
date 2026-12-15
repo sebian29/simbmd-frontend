@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { registerRingkas } from '$lib/kode-register'
   import { onMount } from 'svelte'
   import qrcode from 'qrcode-generator'
   import { api } from '$lib/api'
@@ -86,7 +87,7 @@
 <div class="layar">
   <PageHeader
     title="Label Aset"
-    subtitle="Stiker berisi logo, nama barang, NIBAR, nomor register, dan QR code"
+    subtitle="Stiker berisi logo, nama barang, kode label, NIBAR, nomor register, dan QR code"
     icon="printer"
     breadcrumbs={[{ label: 'Beranda', href: '#/' }, { label: 'Label Aset' }]}
   />
@@ -95,13 +96,13 @@
     <form class="saring" onsubmit={cari}>
       <label class="field">
         <span class="field__label">Pencarian</span>
-        <input class="input" type="search" placeholder="Nama, register, atau NIBAR" bind:value={q} />
+        <input class="input" type="search" placeholder="Nama, kode label, register, atau NIBAR" bind:value={q} />
       </label>
       <label class="field">
         <span class="field__label">SKPD</span>
         <select class="select" bind:value={skpdId} onchange={muat}>
           <option value="">Semua SKPD</option>
-          {#each skpdList as skpd (skpd.id)}<option value={skpd.id}>{skpd.singkatan}</option>{/each}
+          {#each skpdList as skpd (skpd.id)}<option value={skpd.id}>{skpd.kode} {skpd.singkatan}</option>{/each}
         </select>
       </label>
       <label class="field">
@@ -135,7 +136,7 @@
           <li>
             <label>
               <input type="checkbox" checked={dipilih.has(aset.id)} onchange={() => toggle(aset)} />
-              <span><strong>{aset.nama}</strong><span class="text-xs text-muted mono">{aset.kodeRegister}</span></span>
+              <span><strong>{aset.nama}</strong><span class="text-xs text-muted mono" title={aset.kodeRegister}>{aset.kodeLabel} · {registerRingkas(aset.kodeRegister)}</span></span>
             </label>
           </li>
         {/each}
@@ -190,8 +191,13 @@
           <div class="label__isi">
             <div class="label__teks">
               <strong class="label__nama">{aset.nama}</strong>
-              <span>NIBAR</span><b>{aset.nibar || '-'}</b>
-              <span>No. Register</span><b>{aset.kodeRegister}</b>
+              <b class="label__kode">{aset.kodeLabel ?? '-'}</b>
+              {#if aset.nibar === aset.kodeRegister}
+                <span>NIBAR / No. Register</span><b>{aset.kodeRegister}</b>
+              {:else}
+                <span>NIBAR</span><b>{aset.nibar || '-'}</b>
+                <span>No. Register</span><b>{aset.kodeRegister}</b>
+              {/if}
             </div>
             <div class="label__qr" role="img" aria-label="QR menuju data {aset.nama}" data-url={tautan(aset)}>
               {@html qrSvg(tautan(aset))}
@@ -226,6 +232,8 @@
   .label__isi { display: flex; gap: 2mm; min-height: 0; flex: 1; }
   .label__teks { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
   .label__nama { font-size: 9pt; margin-bottom: 1mm; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .label__kode { font-family: var(--mono, ui-monospace, monospace); font-size: 10pt; letter-spacing: 0.02em; margin-bottom: 1mm; }
+  .kecil .label__kode { font-size: 7.5pt; margin-bottom: 0.5mm; }
   .label__qr { width: 28mm; height: 28mm; align-self: center; flex: none; }
   .label__qr :global(svg) { width: 100%; height: 100%; display: block; }
   .kecil .label { font-size: 6pt; gap: 1mm; padding: 1.5mm; border-width: 0.2mm; }

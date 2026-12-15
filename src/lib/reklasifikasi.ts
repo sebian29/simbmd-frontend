@@ -3,7 +3,7 @@
  * Fungsi murni agar bisa diuji dan dipakai bersama oleh UI dan mock API.
  * Backend wajib menegakkan aturan yang sama.
  */
-import type { Asset, KibCode, PosAset, ReklasifikasiSebab, ReklasifikasiTujuan } from './types'
+import type { Asset, KibCode, PosAset, ReklasifikasiPosisi, ReklasifikasiSebab, ReklasifikasiTujuan } from './types'
 
 /** Pos pencatatan untuk rekap: Aset Lainnya dan aset bersejarah dipisah dari golongan KIB asalnya. */
 export const posAset = (aset: Pick<Asset, 'kib' | 'posReklasifikasi'>): PosAset =>
@@ -71,3 +71,21 @@ export function tujuanSah(aset: AsetDinilai, sebab: ReklasifikasiSebab): Reklasi
     case 'LAINNYA': return ['KOMPTABILITAS', 'KODE_LAIN']
   }
 }
+
+/**
+ * Umur ekonomis setelah aset pindah kode barang. Tanah tidak disusutkan. `null` berarti umurnya
+ * belum bisa ditentukan: aset asalnya tidak disusutkan dan kode tujuan belum punya aturan umur.
+ */
+export function umurSetelahPindahKode(
+  aset: Pick<Asset, 'umurEkonomis' | 'masaManfaatPemeliharaan'>,
+  kibTujuan: KibCode,
+  umurDasar: number | null,
+): number | null {
+  if (kibTujuan === 'A' || umurDasar === 0) return 0
+  if (umurDasar !== null) return umurDasar + (aset.masaManfaatPemeliharaan ?? 0)
+  return aset.umurEkonomis > 0 ? aset.umurEkonomis : null
+}
+
+/** Bagian posisi yang tidak boleh berubah selama pengajuan berjalan. Penyusutan boleh terus jalan. */
+export const kunciPosisi = (p: ReklasifikasiPosisi): string =>
+  JSON.stringify([p.kib, p.kodeBarang, p.pos, p.komptabilitas, p.nilaiPerolehan])
